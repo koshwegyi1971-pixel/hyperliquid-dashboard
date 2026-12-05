@@ -74,8 +74,8 @@ function storePack(pack: OfficialReport) {
  * via /api/notify when secrets bound; always append in-app alert log.
  *
  * Credit path: deterministic client TA/SMC (no LLM). Full candle fetch is hour-aligned —
- * aggressive only near close; mid-bar uses a slow identity check. No server cron on static
- * publish host, so this lean client scheduler is the feasible scheduled path.
+ * aggressive only near close; mid-bar uses a slow identity check. Server cron at
+ * /api/cron/entry-ready evaluates the same gates without a browser tab open.
  */
 export function useOfficialPack() {
   const stored = typeof window !== 'undefined' ? loadStoredPack() : null

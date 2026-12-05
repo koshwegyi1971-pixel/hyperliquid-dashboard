@@ -1,12 +1,19 @@
 /**
- * Entry READY notify channel.
+ * Entry READY notify channel (browser).
  * Prefer Telegram via /api/notify (server reads TELEGRAM_* secrets).
+ * Background cron at /api/cron/entry-ready covers closed-tab delivery.
  * Always append to the in-app alert log (sessionStorage) as fallback / audit trail.
  * Live-only — never places orders.
  */
 
 import type { Direction } from '../data/types'
 import type { Confirm15mResult } from './confirm15m'
+import {
+  formatEntryReadyFromConfirm,
+  readyNotifyKey,
+} from './entryReadyShared'
+
+export { readyNotifyKey }
 
 export interface ReadyAlert {
   id: string
@@ -54,15 +61,6 @@ export function appendAlert(alert: ReadyAlert): ReadyAlert[] {
   return next
 }
 
-/** Dedup key: one notify per official closed 1H window + direction + entry. */
-export function readyNotifyKey(args: {
-  openTimeMs: number
-  direction: Direction
-  entry: number
-}): string {
-  return `${args.openTimeMs}:${args.direction}:${args.entry.toFixed(4)}`
-}
-
 export function wasNotified(key: string): boolean {
   try {
     const raw = sessionStorage.getItem(NOTIFIED_KEY)
@@ -98,22 +96,6 @@ export interface NotifyReadyArgs {
   confirm: Confirm15mResult
   tradeSetup: string
   execution: string
-}
-
-function formatTelegramText(args: NotifyReadyArgs): string {
-  const lines = [
-    'SOL 1H Desk — Entry READY',
-    `Direction: ${args.direction}`,
-    `Window: ${args.closeWindowLabel}`,
-    `Entry: ${args.entry}`,
-    `SL: ${args.stopLoss}`,
-    `TP: ${args.takeProfit}`,
-    `Conviction: ${args.conviction}/100`,
-    `Trade Setup: ${args.tradeSetup} · Execution: ${args.execution}`,
-    `15M confirm: ${args.confirm.summary}`,
-    'Live-only · no orders placed',
-  ]
-  return lines.join('\n')
 }
 
 export interface NotifyReadyResult {
@@ -159,7 +141,17 @@ export async function notifyEntryReady(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         kind: 'entry-ready',
-        text: formatTelegramText(args),
+        text: formatEntryReadyFromConfirm({
+          direction: args.direction,
+          entry: args.entry,
+          stopLoss: args.stopLoss,
+          takeProfit: args.takeProfit,
+          conviction: args.conviction,
+          closeWindowLabel: args.closeWindowLabel,
+          tradeSetup: args.tradeSetup,
+          execution: args.execution,
+          confirm: args.confirm,
+        }),
         dedupeKey: key,
         direction: args.direction,
         entry: args.entry,
