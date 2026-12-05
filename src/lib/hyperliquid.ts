@@ -91,10 +91,12 @@ export async function fetchSolLiveContext(): Promise<LiveMarket> {
   }
 }
 
-/** Fetch ~hours of 1H candles (include a little headroom for the open bar). */
-export async function fetchSol1hCandles(hours = 900): Promise<LiveCandle[]> {
+async function fetchSolCandles(
+  interval: '1h' | '15m',
+  lookbackMs: number,
+): Promise<LiveCandle[]> {
   const endTime = Date.now()
-  const startTime = endTime - hours * 60 * 60 * 1000
+  const startTime = endTime - lookbackMs
   const { data: rows } = await postInfo<
     {
       t: number
@@ -107,7 +109,7 @@ export async function fetchSol1hCandles(hours = 900): Promise<LiveCandle[]> {
     }[]
   >({
     type: 'candleSnapshot',
-    req: { coin: COIN, interval: '1h', startTime, endTime },
+    req: { coin: COIN, interval, startTime, endTime },
   })
   return rows.map((r) => ({
     t: r.t,
@@ -118,6 +120,16 @@ export async function fetchSol1hCandles(hours = 900): Promise<LiveCandle[]> {
     c: Number(r.c),
     v: Number(r.v),
   }))
+}
+
+/** Fetch ~hours of 1H candles (include a little headroom for the open bar). */
+export async function fetchSol1hCandles(hours = 900): Promise<LiveCandle[]> {
+  return fetchSolCandles('1h', hours * 60 * 60 * 1000)
+}
+
+/** Fetch 15M candles for Entry READY confirmation (structure / RSI / EMA / volume). */
+export async function fetchSol15mCandles(hours = 72): Promise<LiveCandle[]> {
+  return fetchSolCandles('15m', hours * 60 * 60 * 1000)
 }
 
 export async function fetchSolFundingHistory(hours = 48): Promise<FundingPrint[]> {
