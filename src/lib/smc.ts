@@ -5,7 +5,7 @@
  */
 
 import type { Bar } from './indicators'
-import { atr } from './indicators'
+import { atr, sma } from './indicators'
 import type { Direction } from '../data/types'
 
 /** Momentum body/range gate (strict). */
@@ -18,6 +18,17 @@ const MOMENTUM_EXTREME_RANGE_ATR = 3
 const MOMENTUM_EXTREME_VOL = 2
 /** Max age (closed 1H bars) for a bearish BOS to unlock Breakout Retest Short in discount. */
 const FRESH_BOS_MAX_AGE_BARS = 8
+
+/** Default displacement qualification: range ≥ this × ATR(14). */
+const DISP_RANGE_ATR = 2.2
+/** Soft displacement range floor for high body-ratio continuation dumps. */
+const DISP_RANGE_ATR_SOFT = 1.5
+/** Displacement body must be ≥ this × ATR(14). */
+const DISP_BODY_ATR = 0.9
+/** Soft displacement also needs body/range ≥ this (strong close through the bar). */
+const DISP_SOFT_BODY_RANGE = 0.7
+/** Soft displacement also needs vol ≥ this × SMA20. */
+const DISP_SOFT_VOL = 1.0
 
 export interface SwingPoint {
   index: number
@@ -167,12 +178,20 @@ function mmtLabel(ms: number): string {
 /**
  * Most recent qualifying displacement in the lookback (not max-range).
  * Preferring recency keeps Momentum age≤1 meaningful after mega-candles.
+ *
+ * Soft path (18:30-class continuation dumps): range ≥ 1.5×ATR with
+ * body ≥ 0.9×ATR, body/range ≥ 0.7, and vol ≥ 1×SMA20 — documented
+ * separately from the default ≥ 2.2×ATR gate.
  */
 export function detectDisplacement(
   bars: Bar[],
   lookback = 48,
 ): SmcSnapshot['displacement'] {
   const atrSeries = atr(bars, 14)
+  const volSma = sma(
+    bars.map((b) => b.v),
+    20,
+  )
   const start = Math.max(1, bars.length - lookback)
   let best: SmcSnapshot['displacement'] = null
   for (let i = start; i < bars.length; i++) {
@@ -180,8 +199,16 @@ export function detectDisplacement(
     if (a == null || a <= 0) continue
     const range = bars[i].h - bars[i].l
     const body = Math.abs(bars[i].c - bars[i].o)
-    // Displacement: range >> ATR and body substantial
-    if (range < a * 2.2 || body < a * 0.9) continue
+    const bodyRange = range > 0 ? body / range : 0
+    const volRatio =
+      volSma[i] != null && volSma[i]! > 0 ? bars[i].v / volSma[i]! : 0
+    const strict = range >= a * DISP_RANGE_ATR && body >= a * DISP_BODY_ATR
+    const soft =
+      range >= a * DISP_RANGE_ATR_SOFT &&
+      body >= a * DISP_BODY_ATR &&
+      bodyRange >= DISP_SOFT_BODY_RANGE &&
+      volRatio >= DISP_SOFT_VOL
+    if (!strict && !soft) continue
     const direction: Direction = bars[i].c < bars[i].o ? 'Short' : 'Long'
     // Always take a later qualifying bar (most recent wins over larger stale range)
     best = { index: i, time: bars[i].t, direction, range, body }

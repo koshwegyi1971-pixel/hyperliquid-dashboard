@@ -20,6 +20,7 @@ import {
   type Bar,
 } from './indicators'
 import { analyzeSmc, classifyEntryModel } from './smc'
+import { pickOfficialLevels } from './officialLevels'
 
 export const TICK = 0.0001
 export const TAKER_FEE = 0.00045 // 0.045% each side
@@ -261,32 +262,38 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
     direction = direction === 'Short' ? 'Long' : 'Short'
   }
 
-  // Official levels
+  // Official levels — default post-sweep/rally + displacement-session overrides
+  // when fresh impulse would otherwise collapse net R:R below 1:2.
   const atrBuffer = 0.25 * atr14
   let entry = roundN(bar.c, 4)
-  let stopLoss: number
-  let takeProfit: number
-
+  // Retracement Short in discount forbidden — never place entry inside unused bearish FVG there
+  if (
+    direction === 'Short' &&
+    entryModel.forbidRetracementShort &&
+    entryModel.entryMode === 'retracement'
+  ) {
+    entry = roundN(bar.c, 4)
+  }
+  const levelPick = pickOfficialLevels({
+    direction,
+    entry,
+    atr14,
+    atrBuffer,
+    defaultInv: smc.invalidationExtreme,
+    defaultTp: smc.takeProfitSwing,
+    series,
+    displacement: smc.displacement,
+    tick: TICK,
+    takerFee: TAKER_FEE,
+  })
+  let stopLoss = levelPick.stopLoss
+  let takeProfit = levelPick.takeProfit
   if (direction === 'Short') {
-    // Retracement Short in discount forbidden — never place entry inside unused bearish FVG there
-    if (
-      entryModel.forbidRetracementShort &&
-      entryModel.entryMode === 'retracement'
-    ) {
-      entry = roundN(bar.c, 4)
-    }
-    const inv = smc.invalidationExtreme
-    stopLoss = roundToTick(inv + atrBuffer, TICK, 'up')
-    takeProfit = roundToTick(smc.takeProfitSwing, TICK, 'nearest')
-    // Ensure SL above entry and TP below
     if (stopLoss <= entry) stopLoss = roundToTick(entry + atrBuffer, TICK, 'up')
     if (takeProfit >= entry) {
       takeProfit = roundToTick(Math.min(...series.map((b) => b.l)), TICK, 'nearest')
     }
   } else {
-    const inv = smc.invalidationExtreme
-    stopLoss = roundToTick(inv - atrBuffer, TICK, 'down')
-    takeProfit = roundToTick(smc.takeProfitSwing, TICK, 'nearest')
     if (stopLoss >= entry) stopLoss = roundToTick(entry - atrBuffer, TICK, 'down')
     if (takeProfit <= entry) {
       takeProfit = roundToTick(Math.max(...series.map((b) => b.h)), TICK, 'nearest')
@@ -532,6 +539,7 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
         'Closed 1H bars only (open bar dropped)',
         'Official Entry / SL / TP published together',
         'SL = structural invalidation ± 0.25×ATR(14), tick-rounded; never widen vs prior',
+        'Displacement-session SL/TP: fresh impulse may use body-extreme / ATR stop and measured-move TP so net R:R can clear 1:2',
         'Confirmation vs Execution locked separately (CONFIRMED ≠ READY)',
         'Retracement Short in 1H discount forbidden',
         'No inventing 4H packs',
@@ -549,6 +557,7 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
         'Conviction heuristic (not calibrated win probability)',
         'Exact Entry Model READY thresholds vs Ko bot rubric',
         'Invalidation when multiple post-sweep highs compete',
+        'Soft displacement ATR (1.5× with strong body/vol) for continuation dumps',
         '4H pack ingest / confluence scoring',
         'Funding close-print timestamp semantics',
         '15M Entry-zone pad / BOS lookback vs full Ko notify rubric',

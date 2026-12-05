@@ -12,7 +12,9 @@
     "validate:confirm15m": "tsx scripts/validate-confirm15m.mts",
     "validate:entry-ready-job": "tsx scripts/validate-entry-ready-job.mts",
     "validate:entry-model": "tsx scripts/validate-entry-model.mts",
-    "replay:dump-windows": "tsx scripts/replay-dump-windows.mts"
+    "validate:sl-tp-rr": "tsx scripts/validate-sl-tp-rr.mts",
+    "replay:dump-windows": "tsx scripts/replay-dump-windows.mts",
+    "replay:36h-fp": "tsx scripts/replay-36h-fp.mts"
   },
   "dependencies": {
     "react": "^19.3.1",

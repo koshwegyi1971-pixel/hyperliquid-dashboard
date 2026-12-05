@@ -318,5 +318,20 @@ check('analyzeSmc displacement age tracks most recent', () => {
   assert.equal(bars.length - 1 - snap.displacement!.index, 0)
 })
 
+check('soft displacement qualifies 1.5×ATR high body-ratio continuation dump', () => {
+  const HOUR = 3_600_000
+  const t0 = Date.UTC(2026, 11, 5, 12)
+  // Build a quiet pad so ATR stays moderate, then a ~1.56×ATR dump with strong body
+  const pad = Array.from({ length: 30 }, (_, i) =>
+    bar(t0 - (30 - i) * HOUR, 56.2, 56.5, 55.9, 56.1, 100_000),
+  )
+  const dump = bar(t0, 56.394, 56.394, 53.578, 53.939, 500_000)
+  const bars = seriesFrom([...pad, dump], 40)
+  const d = detectDisplacement(bars)
+  assert.ok(d, 'expected soft displacement on continuation dump')
+  assert.equal(d!.time, dump.t)
+  assert.ok(d!.range / 1.5 > 0) // sanity
+})
+
 console.log(failures === 0 ? '\nAll entry-model checks passed.' : `\n${failures} failed.`)
 if (failures) process.exitCode = 1
