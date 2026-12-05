@@ -10,7 +10,9 @@
     "preview": "vite preview",
     "validate:sample": "tsx scripts/validate-sample.mts",
     "validate:confirm15m": "tsx scripts/validate-confirm15m.mts",
-    "validate:entry-ready-job": "tsx scripts/validate-entry-ready-job.mts"
+    "validate:entry-ready-job": "tsx scripts/validate-entry-ready-job.mts",
+    "validate:entry-model": "tsx scripts/validate-entry-model.mts",
+    "replay:dump-windows": "tsx scripts/replay-dump-windows.mts"
   },
   "dependencies": {
     "react": "^19.3.1",
