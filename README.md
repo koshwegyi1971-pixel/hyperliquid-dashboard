@@ -34,7 +34,8 @@ npx tsx scripts/validate-sample.mts
 - **Seed fallback:** static sample report if compute fails.
 - **4H:** never invented — shown unavailable until a published pack ingest exists.
 - **READY gates:** Confirmation CONFIRMED + intact structure + tight Entry Model + not mid-range chasing + net R:R ≥ 1:2 after fees. CONFIRMED ≠ READY.
-- **Entry READY notify:** Fires only when official Trade Setup **and** Execution are READY (CONFIRMED alone never notifies). Before/alongside notify, closed **15M** must confirm: structure (BOS/CHoCH or Entry-zone retest), RSI(14) vs 50 in trade direction, EMA9/EMA21 alignment/cross in direction, volume > SMA20. No ADX/MACD as 15M trigger. 1H closed-candle engine remains the only source of official Entry/SL/TP.
+- **15M confirm checklist:** Always shown (structure / RSI / EMA9-21 / volume PASS|WAIT), including when 1H Trade Setup or Execution is WAIT.
+- **Entry READY notify:** Fires only when official Trade Setup **and** Execution are READY **and** 15M `confirm.ok` (CONFIRMED alone never notifies). Closed **15M** must confirm: structure (BOS/CHoCH or Entry-zone retest), RSI(14) vs 50 in trade direction, EMA9/EMA21 alignment/cross in direction, volume > SMA20. No ADX/MACD as 15M trigger. 1H closed-candle engine remains the only source of official Entry/SL/TP.
 - **Notify channel:** Telegram via `/api/notify` when `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` are bound as app secrets (never `VITE_*`). Always also writes an in-app session alert log. Live-only — no order placement. Deterministic TA only (no LLM per candle).
 
 ## Secrets (published app)
