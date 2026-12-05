@@ -249,8 +249,8 @@ export default function App() {
             <p className="notify-block__channel">
               Channel:{' '}
               {telegramConfigured
-                ? 'Telegram + in-app log'
-                : 'In-app log (Telegram secrets not bound)'}
+                ? 'Telegram + in-app log · server cron every 2m'
+                : 'In-app log (Telegram secrets not bound) · server cron needs secrets'}
             </p>
             {confirm ? (
               <ul className="gate-list" aria-label="15M confirm gates">
@@ -547,7 +547,8 @@ export default function App() {
             <p>
               In-app Entry READY trail (session). Telegram when{' '}
               <code>TELEGRAM_BOT_TOKEN</code> + <code>TELEGRAM_CHAT_ID</code> are
-              bound.
+              bound. Background cron at <code>/api/cron/entry-ready</code> covers
+              closed-tab delivery (needs <code>CRON_SECRET</code>).
             </p>
           </header>
           {alerts.length === 0 ? (
@@ -578,7 +579,8 @@ export default function App() {
         <p>
           Live-only · {pack.source === 'computed' ? 'engine pack' : 'seed pack'} ·{' '}
           {pack.generatedAtMmt} · closed bars only · no paper · no orders ·
-          hour-aligned recompute · Entry READY notify via Telegram / alert log
+          hour-aligned recompute · Entry READY notify via Telegram / alert log ·
+          background cron /api/cron/entry-ready
         </p>
       </footer>
     </div>
