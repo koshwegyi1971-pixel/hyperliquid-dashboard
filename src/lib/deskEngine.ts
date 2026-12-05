@@ -541,6 +541,8 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
         'Live mid labeled live mid only',
         'Do not chase mid-range consolidation; wick ≠ close confirmation',
         'READY needs tight Entry Model + structure + net R:R ≥ 1:2 + CONFIRMED',
+        'Entry READY notify requires Trade Setup + Execution READY (CONFIRMED alone never notifies)',
+        '15M confirm before notify: structure BOS/CHoCH or Entry-zone retest, RSI(14) vs 50, EMA9/EMA21, vol > SMA20 (no ADX/MACD)',
       ],
       approximate: [
         'SMC BOS/CHoCH/FVG/displacement narrative vs full bot prompt dump',
@@ -549,6 +551,7 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
         'Invalidation when multiple post-sweep highs compete',
         '4H pack ingest / confluence scoring',
         'Funding close-print timestamp semantics',
+        '15M Entry-zone pad / BOS lookback vs full Ko notify rubric',
       ],
     },
   }

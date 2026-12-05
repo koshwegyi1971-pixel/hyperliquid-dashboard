@@ -58,8 +58,18 @@ function GateRow({
 }
 
 export default function App() {
-  const { pack, market, candles, packError, candleError, computing } =
-    useOfficialPack()
+  const {
+    pack,
+    market,
+    candles,
+    packError,
+    candleError,
+    computing,
+    confirm,
+    alerts,
+    lastNotify,
+    telegramConfigured,
+  } = useOfficialPack()
   const liveMid = market?.mid ?? null
   const isShort = pack.official.direction === 'Short'
   const confirmTone =
@@ -72,6 +82,8 @@ export default function App() {
         : 'steel'
   const gates = pack.official.gates
   const isReady = pack.official.tradeSetup === 'READY'
+  const execReady = pack.official.execution === 'READY'
+  const notifyArmed = isReady && execReady
 
   return (
     <div className="desk">
@@ -211,6 +223,77 @@ export default function App() {
             {gates?.waitReasons?.length ? (
               <p className="setup-block__why">
                 Holding WAIT: {gates.waitReasons.join(' · ')}
+              </p>
+            ) : null}
+          </div>
+
+          <div
+            className={`notify-block ${
+              notifyArmed && confirm?.ok
+                ? 'is-ready'
+                : notifyArmed
+                  ? 'is-armed'
+                  : 'is-idle'
+            }`}
+          >
+            <div className="notify-block__head">
+              <span>Entry READY notify</span>
+              <strong>
+                {!notifyArmed
+                  ? 'ARMED OFF'
+                  : confirm?.ok
+                    ? 'FIRE OK'
+                    : '15M WAIT'}
+              </strong>
+            </div>
+            <p className="notify-block__channel">
+              Channel:{' '}
+              {telegramConfigured
+                ? 'Telegram + in-app log'
+                : 'In-app log (Telegram secrets not bound)'}
+            </p>
+            {notifyArmed && confirm ? (
+              <ul className="gate-list" aria-label="15M confirm gates">
+                <GateRow
+                  label="15M structure"
+                  ok={confirm.structureOk}
+                  detail={confirm.structureReason}
+                />
+                <GateRow
+                  label="RSI(14) vs 50"
+                  ok={confirm.rsiOk}
+                  detail={
+                    confirm.rsi14 != null
+                      ? `${confirm.rsi14.toFixed(1)} ${
+                          isShort ? '(need <50)' : '(need >50)'
+                        }`
+                      : 'unavailable'
+                  }
+                />
+                <GateRow
+                  label="EMA9/EMA21"
+                  ok={confirm.emaOk}
+                  detail={confirm.emaReason}
+                />
+                <GateRow
+                  label="Volume > SMA20"
+                  ok={confirm.volumeOk}
+                  detail={
+                    confirm.volVsSma20 != null
+                      ? `${confirm.volVsSma20.toFixed(2)}×`
+                      : 'unavailable'
+                  }
+                />
+              </ul>
+            ) : (
+              <p className="notify-block__idle">
+                Notify fires only when official Trade Setup + Execution are
+                READY and 15M confirm passes. CONFIRMED alone never notifies.
+              </p>
+            )}
+            {lastNotify ? (
+              <p className="notify-block__last">
+                Last: {lastNotify.detail} · {fmtMmt(lastNotify.atMs)} Asia/Rangoon
               </p>
             ) : null}
           </div>
@@ -456,13 +539,45 @@ export default function App() {
           </p>
           <p className="section__foot">{pack.plan.note}</p>
         </section>
+
+        <section className="section" id="alert-log">
+          <header className="section__head">
+            <h2>Alert log</h2>
+            <p>
+              In-app Entry READY trail (session). Telegram when{' '}
+              <code>TELEGRAM_BOT_TOKEN</code> + <code>TELEGRAM_CHAT_ID</code> are
+              bound.
+            </p>
+          </header>
+          {alerts.length === 0 ? (
+            <p className="prose">No Entry READY alerts this session.</p>
+          ) : (
+            <ul className="alert-log" aria-label="Entry READY alerts">
+              {alerts.map((a) => (
+                <li key={`${a.id}-${a.atMs}`} className="alert-log__row">
+                  <div className="alert-log__meta">
+                    <strong>
+                      {a.direction} READY · Entry {fmtPrice(a.entry)}
+                    </strong>
+                    <span>
+                      {fmtMmt(a.atMs)} Asia/Rangoon · {a.channel} ·{' '}
+                      {a.telegramStatus}
+                    </span>
+                  </div>
+                  <p>{a.confirm15m}</p>
+                  <p className="alert-log__detail">{a.detail}</p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       </main>
 
       <footer className="footer">
         <p>
           Live-only · {pack.source === 'computed' ? 'engine pack' : 'seed pack'} ·{' '}
-          {pack.generatedAtMmt} · closed bars only · no paper · no orders · hour-aligned
-          recompute
+          {pack.generatedAtMmt} · closed bars only · no paper · no orders ·
+          hour-aligned recompute · Entry READY notify via Telegram / alert log
         </p>
       </footer>
     </div>

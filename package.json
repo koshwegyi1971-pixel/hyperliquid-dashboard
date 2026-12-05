@@ -8,7 +8,8 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "validate:sample": "tsx scripts/validate-sample.mts"
+    "validate:sample": "tsx scripts/validate-sample.mts",
+    "validate:confirm15m": "tsx scripts/validate-confirm15m.mts"
   },
   "dependencies": {
     "react": "^19.3.1",
