@@ -1,9 +1,6 @@
-import { sampleReport } from './data/sampleReport'
-import { useLiveMarket } from './hooks/useLiveMarket'
 import { Sparkline } from './components/Sparkline'
+import { useOfficialPack } from './hooks/useOfficialPack'
 import { fmtFunding, fmtMmt, fmtPrice, fmtQty } from './lib/format'
-
-const pack = sampleReport
 
 function StatusChip({
   label,
@@ -43,9 +40,18 @@ function Metric({
 }
 
 export default function App() {
-  const { market, candles, candleError } = useLiveMarket()
+  const { pack, market, candles, packError, candleError, computing } =
+    useOfficialPack()
   const liveMid = market?.mid ?? null
   const isShort = pack.official.direction === 'Short'
+  const confirmTone =
+    pack.official.confirmation === 'CONFIRMED' ? 'mint' : 'steel'
+  const execTone =
+    pack.official.execution === 'READY'
+      ? 'mint'
+      : pack.official.execution === 'WAIT'
+        ? 'amber'
+        : 'steel'
 
   return (
     <div className="desk">
@@ -84,6 +90,17 @@ export default function App() {
                   ? 'Live feed error'
                   : 'Connecting…'}
             </span>
+            <span
+              className="source-pill"
+              data-source={pack.source}
+              title={pack.engineNote}
+            >
+              {computing && pack.source !== 'computed'
+                ? 'Computing pack…'
+                : pack.source === 'computed'
+                  ? 'Engine pack'
+                  : 'Seed fallback'}
+            </span>
           </div>
         </div>
 
@@ -106,7 +123,10 @@ export default function App() {
           <dl className="levels">
             <Metric label="Official Entry" value={fmtPrice(pack.official.entry)} />
             <Metric label="Stop Loss" value={fmtPrice(pack.official.stopLoss)} />
-            <Metric label="Take Profit" value={fmtPrice(pack.official.takeProfit)} />
+            <Metric
+              label="Take Profit"
+              value={fmtPrice(pack.official.takeProfit)}
+            />
             <Metric
               label="Conviction"
               value={`${pack.official.conviction}`}
@@ -118,12 +138,12 @@ export default function App() {
             <StatusChip
               label="Confirmation"
               value={pack.official.confirmation}
-              tone="mint"
+              tone={confirmTone}
             />
             <StatusChip
               label="Execution"
               value={pack.official.execution}
-              tone="amber"
+              tone={execTone}
             />
           </div>
           <p className="locked-note">
@@ -133,7 +153,13 @@ export default function App() {
           <div className="setup-block">
             <div className="setup-block__head">
               <span>Official Trade Setup</span>
-              <strong className="tone-amber">{pack.official.tradeSetup}</strong>
+              <strong
+                className={
+                  pack.official.tradeSetup === 'READY' ? 'tone-mint' : 'tone-amber'
+                }
+              >
+                {pack.official.tradeSetup}
+              </strong>
             </div>
             <p>{pack.official.tradeSetupReason}</p>
           </div>
@@ -157,7 +183,9 @@ export default function App() {
         <ul className="strip__list">
           <li>
             <span>Pack</span>
-            <strong>Official closed-candle</strong>
+            <strong>
+              {pack.source === 'computed' ? 'Computed closed-candle' : 'Seed'}
+            </strong>
           </li>
           <li>
             <span>Verified</span>
@@ -170,12 +198,10 @@ export default function App() {
             <strong>{pack.dataQuality.bars}</strong>
           </li>
           <li>
-            <span>Gaps</span>
-            <strong>{pack.dataQuality.gaps}</strong>
-          </li>
-          <li>
-            <span>Invalid OHLC</span>
-            <strong>{pack.dataQuality.invalidOhlc}</strong>
+            <span>Gaps / Invalid</span>
+            <strong>
+              {pack.dataQuality.gaps} / {pack.dataQuality.invalidOhlc}
+            </strong>
           </li>
           <li>
             <span>Window</span>
@@ -184,64 +210,39 @@ export default function App() {
             </strong>
           </li>
         </ul>
+        {packError ? (
+          <p className="strip__error">Engine: {packError} — showing last pack</p>
+        ) : null}
       </section>
 
       <main className="sections">
         <section className="section">
           <header className="section__head">
             <h2>Candle identity</h2>
-            <p>Official 1H OHLC for the closed pack window, plus ATR buffer and tick.</p>
+            <p>Official 1H OHLC for the closed pack window, plus ATR buffer.</p>
           </header>
-          <div className="table-wrap">
-            <table>
-              <tbody>
-                <tr>
-                  <th>Open</th>
-                  <td>{fmtPrice(pack.candle.open)}</td>
-                  <th>High</th>
-                  <td>{fmtPrice(pack.candle.high)}</td>
-                </tr>
-                <tr>
-                  <th>Low</th>
-                  <td>{fmtPrice(pack.candle.low)}</td>
-                  <th>Close</th>
-                  <td>{fmtPrice(pack.candle.close)}</td>
-                </tr>
-                <tr>
-                  <th>Volume</th>
-                  <td>{fmtQty(pack.candle.volume)}</td>
-                  <th>Body / Range</th>
-                  <td>
-                    {fmtPrice(pack.candle.body, 3)} / {fmtPrice(pack.candle.range, 3)}
-                  </td>
-                </tr>
-                <tr>
-                  <th>Upper / Lower wick</th>
-                  <td>
-                    {fmtPrice(pack.candle.upperWick, 3)} /{' '}
-                    {fmtPrice(pack.candle.lowerWick, 3)}
-                  </td>
-                  <th>ATR(14) · 0.25× buffer</th>
-                  <td>
-                    {fmtPrice(pack.candle.atr14, 8)} ·{' '}
-                    {fmtPrice(pack.candle.atrBuffer025, 10)}
-                  </td>
-                </tr>
-                <tr>
-                  <th>Tick</th>
-                  <td>{pack.candle.tick}</td>
-                  <th>OHLC verified</th>
-                  <td>{pack.candle.verified ? 'Yes' : 'No'}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+          <dl className="levels levels--flat">
+            <Metric label="Open" value={fmtPrice(pack.candle.open)} />
+            <Metric label="High" value={fmtPrice(pack.candle.high)} />
+            <Metric label="Low" value={fmtPrice(pack.candle.low)} />
+            <Metric label="Close" value={fmtPrice(pack.candle.close)} />
+            <Metric label="Volume" value={fmtQty(pack.candle.volume)} />
+            <Metric
+              label="Body / Range"
+              value={`${fmtPrice(pack.candle.body, 3)} / ${fmtPrice(pack.candle.range, 3)}`}
+            />
+            <Metric
+              label="ATR(14) · buffer"
+              value={`${fmtPrice(pack.candle.atr14, 4)} · ${fmtPrice(pack.candle.atrBuffer025, 4)}`}
+            />
+            <Metric label="Tick" value={String(pack.candle.tick)} />
+          </dl>
           {candles.length > 0 ? (
             <p className="section__foot">
-              Live 1H series: {candles.length} bars from Hyperliquid
-              {candleError ? ` · ${candleError}` : ''} · latest open{' '}
-              {fmtPrice(candles[candles.length - 1]?.o)} (open bar not used as
-              official).
+              Live 1H series: {candles.length} bars
+              {candleError ? ` · ${candleError}` : ''} · open bar dropped from
+              official pack · Open dropped:{' '}
+              {pack.dataQuality.openBarDropped}
             </p>
           ) : null}
         </section>
@@ -249,7 +250,7 @@ export default function App() {
         <section className="section">
           <header className="section__head">
             <h2>1H SMC structure</h2>
-            <p>Closed-structure bias, unused FVG, and invalidation — not plan levels.</p>
+            <p>Closed-structure bias, unused FVG, invalidation — not plan levels.</p>
           </header>
           <p className="prose">{pack.smc.structureSummary}</p>
           <dl className="kv">
@@ -258,11 +259,11 @@ export default function App() {
               <dd>{pack.smc.unusedFvg}</dd>
             </div>
             <div>
-              <dt>Invalidation extreme</dt>
+              <dt>Invalidation</dt>
               <dd>{fmtPrice(pack.smc.invalidationExtreme)}</dd>
             </div>
             <div>
-              <dt>Swing-low TP</dt>
+              <dt>Structure TP</dt>
               <dd>{fmtPrice(pack.smc.swingLowTp)}</dd>
             </div>
             <div>
@@ -277,87 +278,60 @@ export default function App() {
             <h2>Classic TA cross-check</h2>
             <p>Same verified official 1H series — closed bars only.</p>
           </header>
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>EMA9</th>
-                  <th>EMA21</th>
-                  <th>EMA50</th>
-                  <th>EMA200</th>
-                  <th>SMA50</th>
-                  <th>SMA200</th>
-                  <th>Alignment</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>{fmtPrice(pack.classicTa.ema9, 3)}</td>
-                  <td>{fmtPrice(pack.classicTa.ema21, 3)}</td>
-                  <td>{fmtPrice(pack.classicTa.ema50, 3)}</td>
-                  <td>{fmtPrice(pack.classicTa.ema200, 3)}</td>
-                  <td>{fmtPrice(pack.classicTa.sma50, 3)}</td>
-                  <td>{fmtPrice(pack.classicTa.sma200, 3)}</td>
-                  <td>{pack.classicTa.alignment}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>ADX</th>
-                  <th>+DI</th>
-                  <th>−DI</th>
-                  <th>RSI</th>
-                  <th>MACD</th>
-                  <th>Signal</th>
-                  <th>Hist</th>
-                  <th>Bias</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>{pack.classicTa.adx14}</td>
-                  <td>{pack.classicTa.plusDi}</td>
-                  <td>{pack.classicTa.minusDi}</td>
-                  <td>{pack.classicTa.rsi14}</td>
-                  <td>{pack.classicTa.macdLine.toFixed(5)}</td>
-                  <td>{pack.classicTa.macdSignal.toFixed(5)}</td>
-                  <td>{pack.classicTa.macdHist.toFixed(5)}</td>
-                  <td>{pack.classicTa.macdBias}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Stoch %K</th>
-                  <th>%D</th>
-                  <th>CCI</th>
-                  <th>BB mid</th>
-                  <th>Upper</th>
-                  <th>Lower</th>
-                  <th>%B</th>
-                  <th>Vol vs SMA20</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>{pack.classicTa.stochK}</td>
-                  <td>{pack.classicTa.stochD}</td>
-                  <td>{pack.classicTa.cci20}</td>
-                  <td>{fmtPrice(pack.classicTa.bbMid, 3)}</td>
-                  <td>{fmtPrice(pack.classicTa.bbUpper, 3)}</td>
-                  <td>{fmtPrice(pack.classicTa.bbLower, 3)}</td>
-                  <td>{pack.classicTa.pctB}</td>
-                  <td>{pack.classicTa.volVsSma20}</td>
-                </tr>
-              </tbody>
-            </table>
+          <div className="ta-grid">
+            <div>
+              <h3>Trend stack</h3>
+              <dl className="kv kv--compact">
+                <div>
+                  <dt>EMA 9 / 21 / 50 / 200</dt>
+                  <dd>
+                    {fmtPrice(pack.classicTa.ema9, 3)} ·{' '}
+                    {fmtPrice(pack.classicTa.ema21, 3)} ·{' '}
+                    {fmtPrice(pack.classicTa.ema50, 3)} ·{' '}
+                    {fmtPrice(pack.classicTa.ema200, 3)}
+                  </dd>
+                </div>
+                <div>
+                  <dt>SMA 50 / 200</dt>
+                  <dd>
+                    {fmtPrice(pack.classicTa.sma50, 3)} ·{' '}
+                    {fmtPrice(pack.classicTa.sma200, 3)}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Alignment</dt>
+                  <dd>{pack.classicTa.alignment}</dd>
+                </div>
+              </dl>
+            </div>
+            <div>
+              <h3>Momentum</h3>
+              <dl className="kv kv--compact">
+                <div>
+                  <dt>ADX / +DI / −DI</dt>
+                  <dd>
+                    {pack.classicTa.adx14} · {pack.classicTa.plusDi} ·{' '}
+                    {pack.classicTa.minusDi}
+                  </dd>
+                </div>
+                <div>
+                  <dt>RSI · MACD</dt>
+                  <dd>
+                    {pack.classicTa.rsi14} · {pack.classicTa.macdLine.toFixed(3)} /{' '}
+                    {pack.classicTa.macdSignal.toFixed(3)} (
+                    {pack.classicTa.macdBias})
+                  </dd>
+                </div>
+                <div>
+                  <dt>Stoch · CCI · %B · Vol</dt>
+                  <dd>
+                    {pack.classicTa.stochK}/{pack.classicTa.stochD} ·{' '}
+                    {pack.classicTa.cci20} · {pack.classicTa.pctB} ·{' '}
+                    {pack.classicTa.volVsSma20}
+                  </dd>
+                </div>
+              </dl>
+            </div>
           </div>
           <p className="prose">{pack.classicTa.crossCheckDecision}</p>
         </section>
@@ -365,7 +339,7 @@ export default function App() {
         <section className="section">
           <header className="section__head">
             <h2>4H confluence</h2>
-            <p>Confluence only — not a veto. Unavailable packs are shown clearly.</p>
+            <p>Confluence only — not a veto. Unavailable packs shown clearly.</p>
           </header>
           <p className="banner banner--warn">{pack.fourH.unavailableNote}</p>
           {pack.fourH.pack ? (
@@ -378,14 +352,6 @@ export default function App() {
                 <Metric label="Entry" value={fmtPrice(pack.fourH.pack.entry)} />
                 <Metric label="SL" value={fmtPrice(pack.fourH.pack.stopLoss)} />
                 <Metric label="TP" value={fmtPrice(pack.fourH.pack.takeProfit)} />
-                <Metric
-                  label="Conviction"
-                  value={`${pack.fourH.pack.conviction}`}
-                />
-                <Metric
-                  label="Setup / Exec"
-                  value={`${pack.fourH.pack.tradeSetup} / ${pack.fourH.pack.execution}`}
-                />
               </dl>
               <p className="prose">{pack.fourH.pack.notes}</p>
             </>
@@ -394,101 +360,97 @@ export default function App() {
 
         <section className="section">
           <header className="section__head">
-            <h2>Funding & open interest</h2>
+            <h2>Funding, OI & plan</h2>
             <p>Confluence only — cannot veto direction or upgrade WAIT→READY.</p>
           </header>
-          <div className="split">
+          <div className="split split--three">
             <div>
               <h3>Funding</h3>
-              <dl className="kv">
+              <dl className="kv kv--compact">
                 <div>
-                  <dt>Close print ({pack.funding.closePrintLabel})</dt>
-                  <dd>{fmtFunding(pack.funding.closePrint)}</dd>
+                  <dt>Close print</dt>
+                  <dd>
+                    {fmtFunding(pack.funding.closePrint)}
+                    <span className="metric__hint">
+                      {pack.funding.closePrintLabel}
+                    </span>
+                  </dd>
                 </div>
                 <div>
                   <dt>Live funding</dt>
-                  <dd>
-                    {fmtFunding(market?.funding ?? null)}
-                    <span className="metric__hint">Hyperliquid now</span>
-                  </dd>
+                  <dd>{fmtFunding(market?.funding ?? null)}</dd>
                 </div>
               </dl>
-              <ul className="mini-list">
-                {pack.funding.recent.map((r) => (
-                  <li key={r.label}>
-                    <span>{r.label}</span>
-                    <strong>{fmtFunding(r.value)}</strong>
-                  </li>
-                ))}
-              </ul>
-              <p className="prose">{pack.funding.note}</p>
             </div>
             <div>
               <h3>Open interest</h3>
-              <dl className="kv">
+              <dl className="kv kv--compact">
                 <div>
-                  <dt>Pack observation ({pack.openInterest.observedLabel})</dt>
-                  <dd>{fmtQty(pack.openInterest.observed)}</dd>
-                </div>
-                <div>
-                  <dt>Live OI (base contracts)</dt>
+                  <dt>Observation</dt>
                   <dd>
-                    {fmtQty(market?.openInterest ?? null)}
-                    <span className="metric__hint">Hyperliquid now</span>
+                    {fmtQty(pack.openInterest.observed)}
+                    <span className="metric__hint">
+                      {pack.openInterest.observedLabel}
+                    </span>
                   </dd>
                 </div>
+                <div>
+                  <dt>Live OI</dt>
+                  <dd>{fmtQty(market?.openInterest ?? null)}</dd>
+                </div>
               </dl>
-              <ul className="mini-list">
-                {pack.openInterest.prior.map((r) => (
-                  <li key={r.label}>
-                    <span>{r.label}</span>
-                    <strong>{fmtQty(r.value)}</strong>
-                  </li>
-                ))}
-              </ul>
-              <p className="prose">{pack.openInterest.note}</p>
+            </div>
+            <div>
+              <h3>Plan levels</h3>
+              <p className="prose prose--tight">
+                {pack.plan.entry == null
+                  ? 'none — not official Entry / SL / TP'
+                  : `${fmtPrice(pack.plan.entry)} / ${fmtPrice(pack.plan.stopLoss)} / ${fmtPrice(pack.plan.takeProfit)}`}
+              </p>
+              <p className="prose prose--tight">{pack.plan.note}</p>
             </div>
           </div>
         </section>
 
-        <section className="section">
-          <header className="section__head">
-            <h2>Plan levels</h2>
-            <p>Never confuse with official Entry / SL / TP.</p>
-          </header>
-          <dl className="levels levels--flat">
-            <Metric
-              label="Plan Entry"
-              value={pack.plan.entry == null ? 'none' : fmtPrice(pack.plan.entry)}
-            />
-            <Metric
-              label="Plan Stop Loss"
-              value={
-                pack.plan.stopLoss == null ? 'none' : fmtPrice(pack.plan.stopLoss)
-              }
-            />
-            <Metric
-              label="Plan Take Profit"
-              value={
-                pack.plan.takeProfit == null
-                  ? 'none'
-                  : fmtPrice(pack.plan.takeProfit)
-              }
-            />
-            <Metric
-              label="Plan Conviction"
-              value={
-                pack.plan.conviction == null ? 'none' : String(pack.plan.conviction)
-              }
-            />
-          </dl>
-          <p className="prose">{pack.plan.note}</p>
-        </section>
+        {pack.source === 'computed' && pack.rules.approximate.length > 0 ? (
+          <section className="section section--muted">
+            <header className="section__head">
+              <h2>Engine fidelity</h2>
+              <p>
+                Rules implemented in code vs still approximate without the full
+                bot prompt dump.
+              </p>
+            </header>
+            <div className="split">
+              <div>
+                <h3>Implemented</h3>
+                <ul className="mini-list mini-list--stack">
+                  {pack.rules.implemented.map((r) => (
+                    <li key={r}>
+                      <span>{r}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <div>
+                <h3>Approximate</h3>
+                <ul className="mini-list mini-list--stack">
+                  {pack.rules.approximate.map((r) => (
+                    <li key={r}>
+                      <span>{r}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          </section>
+        ) : null}
       </main>
 
       <footer className="footer">
         <p>
-          Live-only monitor · seeded from official pack generated{' '}
+          Live-only monitor ·{' '}
+          {pack.source === 'computed' ? 'engine pack' : 'seed pack'} generated{' '}
           {pack.generatedAtMmt} · no paper mode · no order placement
         </p>
       </footer>

@@ -9,6 +9,7 @@ export interface LiveMarket {
   updatedAt: number
   source: 'live' | 'error'
   error?: string
+  httpSkewSeconds?: number | null
 }
 
 export interface LiveCandle {
@@ -21,7 +22,12 @@ export interface LiveCandle {
   v: number
 }
 
-async function postInfo<T>(body: unknown): Promise<T> {
+export interface FundingPrint {
+  time: number
+  fundingRate: number
+}
+
+async function postInfo<T>(body: unknown): Promise<{ data: T; dateHeader: string | null }> {
   const res = await fetch(HL_INFO, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -30,13 +36,14 @@ async function postInfo<T>(body: unknown): Promise<T> {
   if (!res.ok) {
     throw new Error(`Hyperliquid info ${res.status}`)
   }
-  return res.json() as Promise<T>
+  const data = (await res.json()) as T
+  return { data, dateHeader: res.headers.get('date') }
 }
 
 export async function fetchSolLiveContext(): Promise<LiveMarket> {
   const updatedAt = Date.now()
   try {
-    const data = await postInfo<
+    const { data, dateHeader } = await postInfo<
       [
         { universe: { name: string }[] },
         {
@@ -54,6 +61,13 @@ export async function fetchSolLiveContext(): Promise<LiveMarket> {
       throw new Error('SOL not found in Hyperliquid universe')
     }
     const ctx = ctxs[idx]
+    let httpSkewSeconds: number | null = null
+    if (dateHeader) {
+      const server = Date.parse(dateHeader)
+      if (!Number.isNaN(server)) {
+        httpSkewSeconds = Math.round((updatedAt - server) / 1000)
+      }
+    }
     return {
       mid: ctx.midPx != null ? Number(ctx.midPx) : null,
       mark: ctx.markPx != null ? Number(ctx.markPx) : null,
@@ -61,6 +75,7 @@ export async function fetchSolLiveContext(): Promise<LiveMarket> {
       openInterest: ctx.openInterest != null ? Number(ctx.openInterest) : null,
       updatedAt,
       source: 'live',
+      httpSkewSeconds,
     }
   } catch (err) {
     return {
@@ -71,14 +86,16 @@ export async function fetchSolLiveContext(): Promise<LiveMarket> {
       updatedAt,
       source: 'error',
       error: err instanceof Error ? err.message : 'Live fetch failed',
+      httpSkewSeconds: null,
     }
   }
 }
 
-export async function fetchSol1hCandles(hours = 48): Promise<LiveCandle[]> {
+/** Fetch ~hours of 1H candles (include a little headroom for the open bar). */
+export async function fetchSol1hCandles(hours = 900): Promise<LiveCandle[]> {
   const endTime = Date.now()
   const startTime = endTime - hours * 60 * 60 * 1000
-  const rows = await postInfo<
+  const { data: rows } = await postInfo<
     {
       t: number
       T: number
@@ -100,5 +117,16 @@ export async function fetchSol1hCandles(hours = 48): Promise<LiveCandle[]> {
     l: Number(r.l),
     c: Number(r.c),
     v: Number(r.v),
+  }))
+}
+
+export async function fetchSolFundingHistory(hours = 48): Promise<FundingPrint[]> {
+  const startTime = Date.now() - hours * 60 * 60 * 1000
+  const { data } = await postInfo<
+    { coin: string; fundingRate: string; time: number }[]
+  >({ type: 'fundingHistory', coin: COIN, startTime })
+  return data.map((r) => ({
+    time: r.time,
+    fundingRate: Number(r.fundingRate),
   }))
 }
