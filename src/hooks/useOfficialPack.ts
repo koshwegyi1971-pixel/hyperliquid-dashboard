@@ -29,8 +29,8 @@ const MID_BAR_CANDLE_POLL_MS = 5 * 60_000
 const NEAR_CLOSE_POLL_MS = 20_000
 /** Window around each UTC hour when we expect a new 1H close. */
 const NEAR_CLOSE_PAD_MS = 3 * 60_000
-/** While official Execution is READY, poll 15M more often for confirm+notify. */
-const READY_15M_POLL_MS = 45_000
+/** Poll 15M confirm gates for the checklist (and notify when 1H is READY+READY). */
+const CONFIRM_15M_POLL_MS = 45_000
 
 const PACK_STORAGE_KEY = 'sol1h-desk:last-pack-v1'
 
@@ -68,8 +68,9 @@ function storePack(pack: OfficialReport) {
  * Recompute official pack only when the latest closed 1H bar identity changes.
  * Live mid / funding / OI refresh independently and never rewrite official fields mid-bar.
  *
- * Entry READY notify: only when Trade Setup + Execution are READY (CONFIRMED alone is
- * not enough), then 15M confirm (structure / RSI / EMA / volume — no ADX/MACD). Telegram
+ * 15M confirm checklist (structure / RSI / EMA / volume — no ADX/MACD) is always
+ * computed for the UI. Entry READY notify still fires only when Trade Setup +
+ * Execution are READY (CONFIRMED alone is not enough) and confirm.ok. Telegram
  * via /api/notify when secrets bound; always append in-app alert log.
  *
  * Credit path: deterministic client TA/SMC (no LLM). Full candle fetch is hour-aligned —
@@ -122,14 +123,11 @@ export function useOfficialPack() {
     }
 
     const runConfirmAndMaybeNotify = async (official: OfficialReport) => {
-      // Hard rule: CONFIRMED alone is not enough — need Trade Setup + Execution READY
+      // Always refresh 15M checklist; notify only when 1H Trade Setup + Execution
+      // are READY and confirm.ok (CONFIRMED alone never notifies).
       const ready =
         official.official.tradeSetup === 'READY' &&
         official.official.execution === 'READY'
-      if (!ready) {
-        if (!cancelled) setConfirm(null)
-        return
-      }
 
       try {
         const rows15 = await fetchSol15mCandles(72)
@@ -143,7 +141,7 @@ export function useOfficialPack() {
         })
         if (!cancelled) setConfirm(result)
 
-        if (result.ok) {
+        if (ready && result.ok) {
           const { alert, log } = await notifyEntryReady({
             direction: official.official.direction,
             entry: official.official.entry,
@@ -212,7 +210,7 @@ export function useOfficialPack() {
           closedOpenMs != null &&
           lastClosedOpenMs.current === closedOpenMs
         ) {
-          // Same closed bar — keep official pack; still refresh 15M confirm if READY
+          // Same closed bar — keep official pack; still refresh 15M confirm checklist
           await runConfirmAndMaybeNotify(packRef.current)
           return
         }
@@ -261,24 +259,16 @@ export function useOfficialPack() {
       }, delay)
     }
 
-    const scheduleReady15mLoop = () => {
+    const scheduleConfirm15mLoop = () => {
       if (confirm15mTimer.current != null) {
         window.clearTimeout(confirm15mTimer.current)
       }
       confirm15mTimer.current = window.setTimeout(() => {
         const current = packRef.current
-        const ready =
-          current.official.tradeSetup === 'READY' &&
-          current.official.execution === 'READY'
-        const next = () => {
-          if (!cancelled) scheduleReady15mLoop()
-        }
-        if (ready) {
-          void runConfirmAndMaybeNotify(current).finally(next)
-        } else {
-          next()
-        }
-      }, READY_15M_POLL_MS)
+        void runConfirmAndMaybeNotify(current).finally(() => {
+          if (!cancelled) scheduleConfirm15mLoop()
+        })
+      }, CONFIRM_15M_POLL_MS)
     }
 
     void pullMarket()
@@ -288,7 +278,7 @@ export function useOfficialPack() {
     void recompute(true).finally(() => {
       if (!cancelled) {
         scheduleCandleLoop()
-        scheduleReady15mLoop()
+        scheduleConfirm15mLoop()
       }
     })
 

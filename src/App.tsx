@@ -252,7 +252,7 @@ export default function App() {
                 ? 'Telegram + in-app log'
                 : 'In-app log (Telegram secrets not bound)'}
             </p>
-            {notifyArmed && confirm ? (
+            {confirm ? (
               <ul className="gate-list" aria-label="15M confirm gates">
                 <GateRow
                   label="15M structure"
@@ -286,11 +286,12 @@ export default function App() {
                 />
               </ul>
             ) : (
-              <p className="notify-block__idle">
-                Notify fires only when official Trade Setup + Execution are
-                READY and 15M confirm passes. CONFIRMED alone never notifies.
-              </p>
+              <p className="notify-block__idle">Loading 15M confirm gates…</p>
             )}
+            <p className="notify-block__idle">
+              Notify fires only when official Trade Setup + Execution are READY
+              and 15M confirm passes. CONFIRMED alone never notifies.
+            </p>
             {lastNotify ? (
               <p className="notify-block__last">
                 Last: {lastNotify.detail} · {fmtMmt(lastNotify.atMs)} Asia/Rangoon
