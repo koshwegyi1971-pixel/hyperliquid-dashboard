@@ -360,6 +360,16 @@ a {
   padding-top: 0.35rem;
 }
 
+.setup-block.is-wait {
+  border-left: 2px solid var(--amber);
+  padding-left: 0.75rem;
+}
+
+.setup-block.is-ready {
+  border-left: 2px solid var(--mint);
+  padding-left: 0.75rem;
+}
+
 .setup-block__head {
   display: flex;
   align-items: baseline;
@@ -385,6 +395,56 @@ a {
   font-size: 0.78rem;
   max-height: 6.2rem;
   overflow: auto;
+}
+
+.setup-block__why {
+  margin-top: 0.55rem !important;
+  color: var(--amber) !important;
+  font-size: 0.72rem !important;
+  max-height: none !important;
+}
+
+.gate-list {
+  list-style: none;
+  margin: 0.35rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: 0.28rem;
+}
+
+.gate-row {
+  display: grid;
+  grid-template-columns: 2.6rem 6.5rem 1fr;
+  gap: 0.45rem;
+  align-items: baseline;
+  font-size: 0.72rem;
+}
+
+.gate-row__mark {
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.gate-row.is-ok .gate-row__mark {
+  color: var(--mint);
+}
+
+.gate-row.is-wait .gate-row__mark {
+  color: var(--amber);
+}
+
+.gate-row__label {
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-size: 0.62rem;
+}
+
+.gate-row__detail {
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .rr-row {
@@ -707,6 +767,16 @@ th {
   .levels,
   .rr-row {
     grid-template-columns: 1fr;
+  }
+
+  .gate-row {
+    grid-template-columns: 2.4rem 1fr;
+    grid-template-rows: auto auto;
+  }
+
+  .gate-row__detail {
+    grid-column: 2;
+    white-space: normal;
   }
 
   .hero__brand {

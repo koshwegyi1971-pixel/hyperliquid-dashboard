@@ -10,21 +10,78 @@ import {
   type LiveMarket,
 } from '../lib/hyperliquid'
 
-const MARKET_POLL_MS = 8_000
-const CANDLE_POLL_MS = 30_000
+/** Live mid / funding / OI — cheap, frequent. */
+const MARKET_POLL_MS = 12_000
+/** Mid-bar identity check — avoid full candle churn every few seconds. */
+const MID_BAR_CANDLE_POLL_MS = 5 * 60_000
+/** Near the hour boundary, poll candles more often until the new closed bar lands. */
+const NEAR_CLOSE_POLL_MS = 20_000
+/** Window around each UTC hour when we expect a new 1H close. */
+const NEAR_CLOSE_PAD_MS = 3 * 60_000
+
+const PACK_STORAGE_KEY = 'sol1h-desk:last-pack-v1'
+
+function msToNextHourBoundary(now = Date.now()): number {
+  const hourMs = 3600_000
+  return hourMs - (now % hourMs)
+}
+
+function isNearHourClose(now = Date.now()): boolean {
+  const intoHour = now % 3600_000
+  return intoHour < NEAR_CLOSE_PAD_MS || intoHour > 3600_000 - NEAR_CLOSE_PAD_MS
+}
+
+function loadStoredPack(): OfficialReport | null {
+  try {
+    const raw = sessionStorage.getItem(PACK_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as OfficialReport
+    if (parsed?.asset === 'SOL' && parsed.official?.entry != null) return parsed
+  } catch {
+    /* ignore */
+  }
+  return null
+}
+
+function storePack(pack: OfficialReport) {
+  try {
+    sessionStorage.setItem(PACK_STORAGE_KEY, JSON.stringify(pack))
+  } catch {
+    /* ignore quota */
+  }
+}
 
 /**
  * Recompute official pack only when the latest closed 1H bar identity changes.
  * Live mid / funding / OI refresh independently and never rewrite official fields mid-bar.
+ *
+ * Credit path: deterministic client TA/SMC (no LLM). Full candle fetch is hour-aligned —
+ * aggressive only near close; mid-bar uses a slow identity check. No server cron on static
+ * publish host, so this lean client scheduler is the feasible scheduled path.
  */
 export function useOfficialPack() {
+  const stored = typeof window !== 'undefined' ? loadStoredPack() : null
   const [market, setMarket] = useState<LiveMarket | null>(null)
   const [candles, setCandles] = useState<LiveCandle[]>([])
-  const [pack, setPack] = useState<OfficialReport>(sampleReport)
+  const [pack, setPack] = useState<OfficialReport>(stored ?? sampleReport)
   const [packError, setPackError] = useState<string | null>(null)
   const [candleError, setCandleError] = useState<string | null>(null)
   const [computing, setComputing] = useState(false)
-  const lastClosedOpenMs = useRef<number | null>(null)
+  const lastClosedOpenMs = useRef<number | null>(
+    stored?.closeWindow.openTimeMs ?? null,
+  )
+  const priorSl = useRef<{
+    direction: 'Short' | 'Long'
+    stopLoss: number
+  } | null>(
+    stored
+      ? {
+          direction: stored.official.direction,
+          stopLoss: stored.official.stopLoss,
+        }
+      : null,
+  )
+  const candleTimer = useRef<number | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -70,8 +127,15 @@ export function useOfficialPack() {
           fundingHistory: funding,
           openInterest: live.openInterest,
           httpSkewSeconds: live.httpSkewSeconds ?? null,
+          priorStopLoss: priorSl.current?.stopLoss ?? null,
+          priorDirection: priorSl.current?.direction ?? null,
         })
         lastClosedOpenMs.current = nextPack.closeWindow.openTimeMs
+        priorSl.current = {
+          direction: nextPack.official.direction,
+          stopLoss: nextPack.official.stopLoss,
+        }
+        storePack(nextPack)
         setPack(nextPack)
         setPackError(null)
       } catch (err) {
@@ -86,18 +150,32 @@ export function useOfficialPack() {
       }
     }
 
+    const scheduleCandleLoop = () => {
+      if (candleTimer.current != null) {
+        window.clearTimeout(candleTimer.current)
+      }
+      const delay = isNearHourClose()
+        ? NEAR_CLOSE_POLL_MS
+        : Math.min(MID_BAR_CANDLE_POLL_MS, msToNextHourBoundary() + 5_000)
+      candleTimer.current = window.setTimeout(() => {
+        void recompute(false).finally(() => {
+          if (!cancelled) scheduleCandleLoop()
+        })
+      }, delay)
+    }
+
     void pullMarket()
-    void recompute(true)
+    void recompute(true).finally(() => {
+      if (!cancelled) scheduleCandleLoop()
+    })
 
     const marketId = window.setInterval(() => void pullMarket(), MARKET_POLL_MS)
-    const candleId = window.setInterval(() => void recompute(false), CANDLE_POLL_MS)
 
     return () => {
       cancelled = true
       window.clearInterval(marketId)
-      window.clearInterval(candleId)
+      if (candleTimer.current != null) window.clearTimeout(candleTimer.current)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- mount-only scheduler
   }, [])
 
   return {

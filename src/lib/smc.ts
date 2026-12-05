@@ -24,6 +24,13 @@ export interface FvgZone {
   mitigated: boolean
 }
 
+export interface BosEvent {
+  level: number
+  time: number
+  swingTime: number
+  label: string
+}
+
 export interface SmcSnapshot {
   direction: Direction
   swings: SwingPoint[]
@@ -32,12 +39,18 @@ export interface SmcSnapshot {
   invalidationExtreme: number
   takeProfitSwing: number
   dealingRange: { low: number; high: number; mid: number; position: number }
+  /** Secondary macro range when a lower significant swing high exists. */
+  secondaryRange: { low: number; high: number; mid: number; position: number } | null
   location: 'discount' | 'premium' | 'equilibrium'
   unusedBearishFvg: FvgZone | null
   unusedBullishFvg: FvgZone | null
-  lastBearishBos: { level: number; time: number; label: string } | null
-  lastBullishBos: { level: number; time: number; label: string } | null
+  lastBearishBos: BosEvent | null
+  lastBullishBos: BosEvent | null
+  /** Chronological recent bearish BOS levels (oldest → newest), capped. */
+  recentBearishBos: BosEvent[]
   chochAgainstBias: boolean
+  /** Wick through a level without close confirmation. */
+  wickThroughCeiling: boolean
   displacement: {
     index: number
     time: number
@@ -46,6 +59,8 @@ export interface SmcSnapshot {
     body: number
   } | null
   consolidation: { low: number; high: number; mid: number; position: number } | null
+  /** True when close sits mid-range inside a tight consolidation (do not chase). */
+  midRangeChase: boolean
   structureSummary: string
 }
 
@@ -159,47 +174,60 @@ function detectDisplacement(bars: Bar[], lookback = 48): SmcSnapshot['displaceme
 
 /**
  * Walk closed bars to infer last in-force bias from close-confirmed BOS/CHoCH.
+ * Wick-through alone is never close confirmation.
  */
 export function analyzeSmc(bars: Bar[]): SmcSnapshot {
   const swings = findSwings(bars)
   const fvgs = findFvgs(bars)
   const i = bars.length - 1
   const close = bars[i].c
+  const bar = bars[i]
 
-  // Track structure by scanning BOS events
-  let bias: Direction = 'Short'
-  let lastBearishBos: SmcSnapshot['lastBearishBos'] = null
-  let lastBullishBos: SmcSnapshot['lastBullishBos'] = null
+  // Chronological BOS events: first close through each swing after confirmation
+  const bearishBosEvents: BosEvent[] = []
+  const bullishBosEvents: BosEvent[] = []
+  const brokenLow = new Set<number>()
+  const brokenHigh = new Set<number>()
 
-  for (const s of swings) {
-    // Evaluate BOS using closes after the swing confirmation bar (s.index+1)
-    for (let j = s.index + 2; j <= i; j++) {
-      if (s.kind === 'low' && bars[j].c < s.price) {
-        lastBearishBos = {
+  for (let j = 2; j <= i; j++) {
+    for (const s of swings) {
+      if (s.index + 1 >= j) continue
+      if (s.kind === 'low' && !brokenLow.has(s.index) && bars[j].c < s.price) {
+        brokenLow.add(s.index)
+        bearishBosEvents.push({
           level: s.price,
           time: bars[j].t,
+          swingTime: s.time,
           label: `bearish BOS through ${fmtPx(s.price)} (${mmtLabel(s.time)})`,
-        }
-        bias = 'Short'
+        })
       }
-      if (s.kind === 'high' && bars[j].c > s.price) {
-        lastBullishBos = {
+      if (s.kind === 'high' && !brokenHigh.has(s.index) && bars[j].c > s.price) {
+        brokenHigh.add(s.index)
+        bullishBosEvents.push({
           level: s.price,
           time: bars[j].t,
+          swingTime: s.time,
           label: `bullish BOS through ${fmtPx(s.price)} (${mmtLabel(s.time)})`,
-        }
-        bias = 'Long'
+        })
       }
     }
   }
 
-  // Refine: use chronological last BOS between bullish/bearish
+  const lastBearishBos = bearishBosEvents.length
+    ? bearishBosEvents[bearishBosEvents.length - 1]
+    : null
+  const lastBullishBos = bullishBosEvents.length
+    ? bullishBosEvents[bullishBosEvents.length - 1]
+    : null
+  // Keep last few distinct meaningful BOS for Trade Setup prose
+  const recentBearishBos = bearishBosEvents.slice(-4)
+
+  let bias: Direction
   if (lastBearishBos && lastBullishBos) {
     bias = lastBearishBos.time >= lastBullishBos.time ? 'Short' : 'Long'
   } else if (lastBearishBos) bias = 'Short'
   else if (lastBullishBos) bias = 'Long'
   else {
-    // Fallback: EMA-free — compare close to mid of recent range
     const window = bars.slice(-120)
     const hi = Math.max(...window.map((b) => b.h))
     const lo = Math.min(...window.map((b) => b.l))
@@ -223,25 +251,48 @@ export function analyzeSmc(bars: Bar[]): SmcSnapshot {
     }
   }
 
-  // Dealing-range high: best swing high in the ~120 bars leading into the sweep
-  const preSweepHighs = swingHighs.filter(
-    (s) => s.index >= sweepIndex - 120 && s.index <= sweepIndex,
-  )
+  // Dealing-range high: prefer significant pre-sweep swing highs (not single wick spikes).
+  // Prefer the top two swing highs so discount notes can cite a secondary range.
+  const preSweepHighs = swingHighs
+    .filter((s) => s.index >= sweepIndex - 160 && s.index <= sweepIndex)
+    .sort((a, b) => b.price - a.price)
   const dealHigh = preSweepHighs.length
-    ? Math.max(...preSweepHighs.map((s) => s.price))
-    : Math.max(...bars.slice(Math.max(0, sweepIndex - 120), sweepIndex + 1).map((b) => b.h))
+    ? preSweepHighs[0].price
+    : Math.max(
+        ...bars.slice(Math.max(0, sweepIndex - 160), sweepIndex + 1).map((b) => b.h),
+      )
+  // Secondary: next distinct swing high ≥ 1% below primary when available
+  let secondaryHigh: number | null = null
+  for (const s of preSweepHighs.slice(1)) {
+    if (s.price <= dealHigh * 0.99) {
+      secondaryHigh = s.price
+      break
+    }
+  }
   const dealLow = sweepLow
   const mid = (dealLow + dealHigh) / 2
   const position = dealHigh === dealLow ? 0.5 : (close - dealLow) / (dealHigh - dealLow)
   const location: SmcSnapshot['location'] =
     position < 0.45 ? 'discount' : position > 0.55 ? 'premium' : 'equilibrium'
 
+  const secondaryRange =
+    secondaryHigh != null
+      ? {
+          low: dealLow,
+          high: secondaryHigh,
+          mid: (dealLow + secondaryHigh) / 2,
+          position:
+            secondaryHigh === dealLow
+              ? 0.5
+              : (close - dealLow) / (secondaryHigh - dealLow),
+        }
+      : null
+
   // Invalidation / TP by bias
   let invalidationExtreme: number
   let takeProfitSwing: number
   if (bias === 'Short') {
-    // Post-sweep invalidation: highest official 1H print since the sweep low,
-    // including the sweep bar itself (may not yet be a confirmed 3-bar swing).
+    // Post-sweep invalidation: highest official 1H print since the sweep low
     let postSweepHigh = bars[sweepIndex].h
     for (let j = sweepIndex; j <= i; j++) {
       postSweepHigh = Math.max(postSweepHigh, bars[j].h)
@@ -249,7 +300,6 @@ export function analyzeSmc(bars: Bar[]): SmcSnapshot {
     invalidationExtreme = postSweepHigh
     takeProfitSwing = dealLow
   } else {
-    // Mirror: highest print in recent window as sweep high, invalidation = post-sweep low
     const rallyWindow = 72
     const rallyFrom = Math.max(0, bars.length - rallyWindow)
     let rallyIndex = rallyFrom
@@ -280,71 +330,118 @@ export function analyzeSmc(bars: Bar[]): SmcSnapshot {
 
   const displacement = detectDisplacement(bars)
 
-  // Local consolidation: last N bars range if tight vs ATR
+  // Local consolidation: prefer post-sweep / post-displacement bars so the
+  // sweep candle itself does not inflate the range and hide the coil.
   const a = atr(bars, 14)[i]
   let consolidation: SmcSnapshot['consolidation'] = null
   if (a != null) {
-    const n = Math.min(8, bars.length)
-    const slice = bars.slice(-n)
-    const hi = Math.max(...slice.map((b) => b.h))
-    const lo = Math.min(...slice.map((b) => b.l))
-    if (hi - lo < a * 3.5) {
-      const cMid = (hi + lo) / 2
-      consolidation = {
-        low: lo,
-        high: hi,
-        mid: cMid,
-        position: hi === lo ? 0.5 : (close - lo) / (hi - lo),
+    const afterAnchor = Math.max(
+      sweepIndex + 1,
+      displacement ? displacement.index + 1 : 0,
+      bars.length - 8,
+    )
+    const sliceStart = Math.min(afterAnchor, bars.length - 2)
+    if (sliceStart < bars.length) {
+      const slice = bars.slice(sliceStart)
+      const hi = Math.max(...slice.map((b) => b.h))
+      const lo = Math.min(...slice.map((b) => b.l))
+      if (hi - lo < a * 3.5) {
+        const cMid = (hi + lo) / 2
+        consolidation = {
+          low: lo,
+          high: hi,
+          mid: cMid,
+          position: hi === lo ? 0.5 : (close - lo) / (hi - lo),
+        }
       }
     }
   }
 
+  // Mid-range chase: inside consolidation, not at the decision edge
+  const midRangeChase = Boolean(
+    consolidation &&
+      consolidation.position > 0.25 &&
+      consolidation.position < 0.85,
+  )
+
+  // CHoCH needs close through swing; wick alone is not confirmation
   const chochAgainstBias =
     bias === 'Short'
-      ? Boolean(lastSwingHigh && bars[i].c > lastSwingHigh.price)
-      : Boolean(lastSwingLow && bars[i].c < lastSwingLow.price)
+      ? Boolean(lastSwingHigh && bar.c > lastSwingHigh.price)
+      : Boolean(lastSwingLow && bar.c < lastSwingLow.price)
+
+  const ceiling =
+    consolidation?.high ??
+    (bias === 'Short' ? invalidationExtreme : lastSwingHigh?.price ?? null)
+  const wickThroughCeiling =
+    ceiling != null && bar.h > ceiling && bar.c < ceiling
 
   const parts: string[] = []
   parts.push(`1H structure bias ${bias}.`)
-  if (lastBearishBos) parts.push(`Last in-force ${lastBearishBos.label}.`)
-  if (lastBullishBos) parts.push(`Last bullish event: ${lastBullishBos.label}.`)
+  if (recentBearishBos.length && bias === 'Short') {
+    const cited = recentBearishBos.slice(-3)
+    parts.push(
+      `Last in-force bearish events: ${cited.map((e) => e.label).join('; ')}.`,
+    )
+  } else if (lastBearishBos) {
+    parts.push(`Last in-force ${lastBearishBos.label}.`)
+  }
+  if (lastBullishBos && bias === 'Long') {
+    parts.push(`Last bullish event: ${lastBullishBos.label}.`)
+  }
   if (displacement) {
     parts.push(
       `Recent ${displacement.direction.toLowerCase()} displacement at ${mmtLabel(displacement.time)} (range ${displacement.range.toFixed(3)}, body ${displacement.body.toFixed(3)}).`,
     )
   }
-  if (bias === 'Short' && lastSwingHigh) {
+  if (bias === 'Short') {
     parts.push(
       chochAgainstBias
-        ? `Bullish CHoCH risk: close through swing high ${fmtPx(lastSwingHigh.price)}.`
-        : `No bullish 1H CHoCH — swing high ${fmtPx(invalidationExtreme)} not closed through (high ${fmtPx(bars[i].h)} / close ${fmtPx(close)}).`,
+        ? `Bullish CHoCH: close through swing high ${fmtPx(lastSwingHigh?.price ?? invalidationExtreme)}.`
+        : `No bullish 1H CHoCH — post-sweep invalidation ${fmtPx(invalidationExtreme)} not closed through (high ${fmtPx(bar.h)} / close ${fmtPx(close)}).`,
+    )
+  }
+  if (wickThroughCeiling && ceiling != null) {
+    parts.push(
+      `Wick through ${fmtPx(ceiling)} is not 1H close confirmation of a break.`,
     )
   }
   if (consolidation) {
     parts.push(
-      `Local consolidation ${fmtPx(consolidation.low)}–${fmtPx(consolidation.high)} (position ${consolidation.position.toFixed(3)}).`,
+      midRangeChase
+        ? `Do not chase mid-range consolidation ${fmtPx(consolidation.low)}–${fmtPx(consolidation.high)} (position ${consolidation.position.toFixed(3)}).`
+        : `Local consolidation ${fmtPx(consolidation.low)}–${fmtPx(consolidation.high)} (position ${consolidation.position.toFixed(3)}).`,
     )
   }
   parts.push(
     `Macro location ${location}: close ${fmtPx(close)} at position ${position.toFixed(3)} of ${fmtPx(dealLow)}–${fmtPx(dealHigh)}.`,
   )
+  if (secondaryRange) {
+    parts.push(
+      `Secondary range position ${secondaryRange.position.toFixed(3)} of ${fmtPx(secondaryRange.low)}–${fmtPx(secondaryRange.high)}.`,
+    )
+  }
 
   return {
     direction: bias,
     swings,
     lastSwingHigh,
-    lastSwingLow: lastSwingLow,
+    lastSwingLow,
     invalidationExtreme,
     takeProfitSwing,
     dealingRange: { low: dealLow, high: dealHigh, mid, position },
+    secondaryRange,
     location,
     unusedBearishFvg: unusedBearish ?? null,
     unusedBullishFvg: unusedBullish ?? null,
     lastBearishBos,
     lastBullishBos,
+    recentBearishBos,
     chochAgainstBias,
+    wickThroughCeiling,
     displacement,
     consolidation,
+    midRangeChase,
     structureSummary: parts.join(' '),
   }
 }
@@ -354,6 +451,13 @@ export interface EntryModelResult {
   reason: string
   entryMode: 'momentum' | 'breakout-retest' | 'retracement' | 'closed-structure' | 'none'
   forbidRetracementShort: boolean
+  /** Compact gate labels for the desk UI (structure / model / chase). */
+  gates: {
+    structureOk: boolean
+    modelComplete: boolean
+    notChasing: boolean
+    modelLabel: string
+  }
 }
 
 export function classifyEntryModel(
@@ -372,14 +476,26 @@ export function classifyEntryModel(
   const forbidRetracementShort =
     smc.direction === 'Short' && smc.location === 'discount'
 
-  // Momentum: current or very recent displacement aligned with bias
+  const structureOk = !smc.chochAgainstBias
+  const notChasing = !smc.midRangeChase
+
+  const baseGates = {
+    structureOk,
+    modelComplete: false,
+    notChasing,
+    modelLabel: 'no tight Entry Model',
+  }
+
+  // Momentum: displacement on this/prior bar, aligned close, volume, not mid-range chase
   const momentumNow =
     smc.displacement &&
     smc.displacement.direction === smc.direction &&
     i - smc.displacement.index <= 1 &&
     range > 0 &&
     body / range > 0.55 &&
-    volVsSma20 >= 0.8
+    volVsSma20 >= 0.85 &&
+    notChasing &&
+    structureOk
 
   if (momentumNow && smc.direction === 'Short' && bearishClose) {
     return {
@@ -388,6 +504,12 @@ export function classifyEntryModel(
       forbidRetracementShort,
       reason:
         'Momentum Entry — closed 1H bearish displacement aligned with short bias and volume expansion',
+      gates: {
+        structureOk,
+        modelComplete: true,
+        notChasing,
+        modelLabel: 'Momentum Entry',
+      },
     }
   }
   if (momentumNow && smc.direction === 'Long' && bullishClose) {
@@ -397,28 +519,45 @@ export function classifyEntryModel(
       forbidRetracementShort,
       reason:
         'Momentum Entry — closed 1H bullish displacement aligned with long bias and volume expansion',
+      gates: {
+        structureOk,
+        modelComplete: true,
+        notChasing,
+        modelLabel: 'Momentum Entry',
+      },
     }
   }
 
-  // Breakout retest: close retests last BOS level or unused FVG edge from the correct side
-  if (smc.direction === 'Short' && smc.lastBearishBos) {
-    const lvl = smc.lastBearishBos.level
-    const retest =
-      bar.h >= lvl * 0.998 &&
-      bar.c < lvl &&
-      bearishClose &&
-      !forbidRetracementShort
-    if (retest) {
-      return {
-        tradeSetup: 'READY',
-        entryMode: 'breakout-retest',
-        forbidRetracementShort,
-        reason: `Breakout Retest Entry — rejection of bearish BOS level ${fmtPx(lvl)}`,
+  // Breakout retest: rejection of a recent BOS level from the correct side (not discount chase)
+  if (smc.direction === 'Short' && !forbidRetracementShort && notChasing) {
+    const levels = [
+      ...smc.recentBearishBos.map((e) => e.level),
+      smc.lastBearishBos?.level,
+    ].filter((n): n is number => n != null)
+    for (const lvl of levels) {
+      const retest =
+        bar.h >= lvl * 0.998 &&
+        bar.c < lvl &&
+        bearishClose &&
+        body / Math.max(range, 1e-9) > 0.35
+      if (retest) {
+        return {
+          tradeSetup: 'READY',
+          entryMode: 'breakout-retest',
+          forbidRetracementShort,
+          reason: `Breakout Retest Entry — rejection of bearish BOS level ${fmtPx(lvl)}`,
+          gates: {
+            structureOk,
+            modelComplete: true,
+            notChasing,
+            modelLabel: 'Breakout Retest Entry',
+          },
+        }
       }
     }
   }
 
-  // Retracement into unused FVG
+  // Retracement into unused FVG — Short in discount is hard-forbidden
   if (smc.direction === 'Short' && smc.unusedBearishFvg) {
     const z = smc.unusedBearishFvg
     const inZone = bar.h >= z.bottom && bar.l <= z.top
@@ -429,38 +568,75 @@ export function classifyEntryModel(
           entryMode: 'retracement',
           forbidRetracementShort: true,
           reason: `Retracement Short in 1H discount is forbidden — unused bearish FVG ${fmtPx(z.bottom)}–${fmtPx(z.top)} is not official Entry`,
+          gates: {
+            ...baseGates,
+            modelLabel: 'Retracement forbidden (discount)',
+          },
         }
       }
-      if (bearishClose) {
+      if (bearishClose && notChasing && structureOk) {
         return {
           tradeSetup: 'READY',
           entryMode: 'retracement',
           forbidRetracementShort,
           reason: `Retracement Entry — closed rejection inside unused bearish FVG ${fmtPx(z.bottom)}–${fmtPx(z.top)} in premium/equilibrium`,
+          gates: {
+            structureOk,
+            modelComplete: true,
+            notChasing,
+            modelLabel: 'Retracement Entry',
+          },
         }
       }
     }
   }
 
-  // Default: closed-structure level only
+  // Default WAIT — closed-structure level only; never upgrade on R:R alone
   const reasons: string[] = []
+  const bosCite =
+    smc.recentBearishBos.length >= 2
+      ? smc.recentBearishBos
+          .slice(-2)
+          .map((e) => fmtPx(e.level))
+          .join(' then ')
+      : smc.lastBearishBos
+        ? fmtPx(smc.lastBearishBos.level)
+        : null
   reasons.push(
-    `1H bias remains ${smc.direction.toLowerCase()}${smc.lastBearishBos ? ` after ${smc.lastBearishBos.label}` : ''}`,
+    `1H bias remains ${smc.direction.toLowerCase()}${bosCite ? ` after still-in-force bearish BOS through ${bosCite}` : ''}${
+      smc.displacement && smc.displacement.direction === smc.direction
+        ? `, and after the ${mmtLabel(smc.displacement.time)} ${smc.displacement.direction.toLowerCase()} displacement`
+        : ''
+    }`,
   )
   if (forbidRetracementShort) {
+    const ranges = [
+      `${fmtPx(smc.dealingRange.low)}–${fmtPx(smc.dealingRange.high)}`,
+    ]
+    if (smc.secondaryRange) {
+      ranges.push(
+        `${fmtPx(smc.secondaryRange.low)}–${fmtPx(smc.secondaryRange.high)}`,
+      )
+    }
     reasons.push(
-      `official close ${fmtPx(bar.c)} is 1H discount of ${fmtPx(smc.dealingRange.low)}–${fmtPx(smc.dealingRange.high)}, so this is not Retracement Entry`,
+      `official close ${fmtPx(bar.c)} is 1H discount of ${ranges.join(' and of ')}, so this is not Retracement Entry`,
     )
   }
   if (smc.unusedBearishFvg && smc.direction === 'Short') {
     const z = smc.unusedBearishFvg
+    const retestLevels = bosCite ?? 'prior BOS'
     reasons.push(
-      `this is not a retest of ${smc.lastBearishBos ? fmtPx(smc.lastBearishBos.level) : 'prior BOS'} or the fresh bearish FVG ${fmtPx(z.bottom)}–${fmtPx(z.top)}, so this is not Breakout Retest Entry`,
+      `this is not a retest of ${retestLevels} or the fresh bearish FVG ${fmtPx(z.bottom)}–${fmtPx(z.top)}, so this is not Breakout Retest Entry`,
     )
   }
-  if (isDoji || volVsSma20 < 0.5) {
+  if (smc.midRangeChase && smc.consolidation) {
     reasons.push(
-      `this bar is a ${volVsSma20 < 0.5 ? 'low-volume ' : ''}${isDoji ? 'doji' : 'bar'}${bullishClose && smc.direction === 'Short' ? ' with a bullish close' : ''}${smc.consolidation ? ` inside ${fmtPx(smc.consolidation.low)}–${fmtPx(smc.consolidation.high)}` : ''}, not displacement, so this is not Momentum Entry`,
+      `desk does not chase mid-range consolidation ${fmtPx(smc.consolidation.low)}–${fmtPx(smc.consolidation.high)}`,
+    )
+  }
+  if (isDoji || volVsSma20 < 0.5 || !smc.displacement || i - (smc.displacement?.index ?? 0) > 1) {
+    reasons.push(
+      `this bar is a ${volVsSma20 < 0.5 ? 'low-volume ' : ''}${isDoji ? 'doji' : 'bar'}${bullishClose && smc.direction === 'Short' ? ' with a bullish close' : ''}${smc.consolidation ? ` inside ${fmtPx(smc.consolidation.low)}–${fmtPx(smc.consolidation.high)}` : ''}, not bearish displacement, so this is not Momentum Entry`,
     )
   }
 
@@ -469,5 +645,6 @@ export function classifyEntryModel(
     entryMode: 'closed-structure',
     forbidRetracementShort,
     reason: reasons.join('; '),
+    gates: baseGates,
   }
 }

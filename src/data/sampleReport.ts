@@ -58,11 +58,26 @@ export const sampleReport: OfficialReport = {
     tradeSetup: 'WAIT',
     tradeSetupReason:
       '1H bias remains short after the still-in-force bearish BOS through 66.088 and then through 62.343, and after the 04:30–05:30 MMT bearish displacement; this official close 57.006 is official 1H discount of 51.969–70.913 and of 51.969–68.463, so this is not Retracement Entry; this is not a retest of 66.088, 62.343, or the fresh bearish FVG 58.243–60.572, so this is not Breakout Retest Entry; this bar is a low-volume doji with a bullish close inside 54.671–57.831, not bearish displacement, so this is not Momentum Entry',
+    entryMode: 'closed-structure',
     grossRisk: 1.7289,
     grossReward: 5.037,
     grossRR: 2.91,
     netRR: 2.8,
     feeNote: 'tier-0 taker-taker 0.045% each side',
+    gates: {
+      confirmation: 'CONFIRMED',
+      structureOk: true,
+      modelComplete: false,
+      modelLabel: 'no tight Entry Model',
+      notChasing: false,
+      netRrOk: true,
+      execution: 'WAIT',
+      waitReasons: [
+        'no tight Entry Model',
+        'mid-range chase',
+        'discount retracement forbidden',
+      ],
+    },
   },
   smc: {
     structureSummary:
