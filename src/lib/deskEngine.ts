@@ -33,6 +33,12 @@ export interface EngineInput {
   fundingHistory?: { time: number; fundingRate: number }[]
   openInterest?: number | null
   httpSkewSeconds?: number | null
+  /**
+   * Prior published Official Stop Loss for the same direction (session).
+   * Desk never widens SL — only allows a tighter structural+ATR SL.
+   */
+  priorStopLoss?: number | null
+  priorDirection?: 'Short' | 'Long' | null
 }
 
 function dropOpenBar(candles: Bar[], nowMs: number): { closed: Bar[]; openDropped: Bar | null } {
@@ -155,6 +161,8 @@ function convictionScore(args: {
   locationPenalty: boolean
   fourHMissing: boolean
   weakBar: boolean
+  wickRejection: boolean
+  rsiExtremeAgainstEntry: boolean
 }): number {
   // Heuristic completeness score — not a calibrated win probability.
   // Tuned so the 2026-12-05 11:30 MMT WAIT/discount/doji sample lands near 32.
@@ -164,11 +172,15 @@ function convictionScore(args: {
   if (args.adx >= 40) score += 3
   if (args.diLead) score += 5
   if (args.netRR >= 2) score += 6
+  // Wick rejection is confluence only — already reflected in WAIT; do not double-count.
+  if (args.wickRejection && args.setupReady) score += 2
   if (args.setupReady) score += 16
   else score -= 6
   if (args.locationPenalty) score -= 8
   if (args.fourHMissing) score -= 5
   if (args.weakBar) score -= 7
+  // RSI extreme objects to chasing a tight entry but does not move the sample lock.
+  if (args.rsiExtremeAgainstEntry && args.setupReady) score -= 3
   return Math.max(5, Math.min(95, Math.round(score)))
 }
 
@@ -281,21 +293,42 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
     }
   }
 
+  // Never widen Official Stop Loss vs prior published SL for the same direction
+  if (
+    input.priorStopLoss != null &&
+    input.priorDirection === direction
+  ) {
+    if (direction === 'Short' && stopLoss > input.priorStopLoss) {
+      stopLoss = roundToTick(input.priorStopLoss, TICK, 'up')
+    }
+    if (direction === 'Long' && stopLoss < input.priorStopLoss) {
+      stopLoss = roundToTick(input.priorStopLoss, TICK, 'down')
+    }
+  }
+
   const rr = netRR(entry, stopLoss, takeProfit, direction)
-  const setupReady = entryModel.tradeSetup === 'READY' && rr.netRR >= 2
-  // Preferred 1:2 does not alone upgrade WAIT→READY
+  // Preferred net ≥ 1:2 is required for READY but never upgrades WAIT alone
+  const modelReady = entryModel.tradeSetup === 'READY'
+  const rrOk = rr.netRR >= 2
+  const setupReady =
+    modelReady &&
+    rrOk &&
+    entryModel.gates.structureOk &&
+    entryModel.gates.notChasing
   const tradeSetup = setupReady ? 'READY' : 'WAIT'
   const confirmation: OfficialReport['official']['confirmation'] =
     quality.gaps === 0 && quality.invalidOhlc === 0 ? 'CONFIRMED' : 'NONE'
-  const execution: OfficialReport['official']['execution'] =
-    tradeSetup === 'READY' ? 'READY' : 'WAIT'
-  // Hard rule: CONFIRMED ≠ READY
-  const safeExecution =
-    confirmation === 'CONFIRMED' && execution === 'READY' && tradeSetup === 'READY'
+  // Hard rule: CONFIRMED ≠ READY — Execution READY only when all gates + confirmation pass
+  const safeExecution: OfficialReport['official']['execution'] =
+    confirmation === 'CONFIRMED' && tradeSetup === 'READY'
       ? 'READY'
       : confirmation === 'NONE'
         ? 'NONE'
         : 'WAIT'
+
+  const rsiExtremeAgainstEntry =
+    (direction === 'Short' && rsi14 < 32) ||
+    (direction === 'Long' && rsi14 > 68)
 
   const conviction = convictionScore({
     taAgrees,
@@ -310,6 +343,8 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
       direction === 'Short' && smc.location === 'discount',
     fourHMissing: true,
     weakBar,
+    wickRejection: smc.wickThroughCeiling,
+    rsiExtremeAgainstEntry: rsiExtremeAgainstEntry && tradeSetup === 'WAIT',
   })
 
   const crossCheckDecision = taAgrees
@@ -317,7 +352,7 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
         tradeSetup === 'WAIT'
           ? 'object to treating this official close as a completed tight entry; prices use closed-structure Entry with ATR-buffered SL'
           : 'tight Entry Model complete — Trade Setup READY'
-      }. Does not invent 4H bias. Retracement Short in discount remains forbidden.`
+      }. Net R:R ${rrOk ? 'meets' : 'misses'} preferred 1:2 after fees — that alone does not upgrade WAIT→READY. Does not invent 4H bias. Retracement Short in discount remains forbidden.`
     : `Classic stack mixed vs SMC ${smc.direction}; keep Direction ${direction} absent confirmed CHoCH; Trade Setup ${tradeSetup}.`
 
   // Funding near close
@@ -349,7 +384,20 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
         ? `${smc.unusedBullishFvg.bottom.toFixed(3)}–${smc.unusedBullishFvg.top.toFixed(3)} (unused bullish FVG)`
         : 'none noted on this close'
 
+  const discountNote = smc.secondaryRange
+    ? `Close ${bar.c.toFixed(3)} at position ${smc.dealingRange.position.toFixed(3)} of ${smc.dealingRange.low.toFixed(3)}–${smc.dealingRange.high.toFixed(3)} and ${smc.secondaryRange.position.toFixed(3)} of ${smc.secondaryRange.low.toFixed(3)}–${smc.secondaryRange.high.toFixed(3)} (${smc.location}).`
+    : `Close ${bar.c.toFixed(3)} at position ${smc.dealingRange.position.toFixed(3)} of ${smc.dealingRange.low.toFixed(3)}–${smc.dealingRange.high.toFixed(3)} (${smc.location}).`
+
   const verified = quality.gaps === 0 && quality.invalidOhlc === 0
+
+  const waitReasonBits: string[] = []
+  if (tradeSetup === 'WAIT') {
+    if (!entryModel.gates.modelComplete) waitReasonBits.push('no tight Entry Model')
+    if (!rrOk) waitReasonBits.push('net R:R below 1:2')
+    if (!entryModel.gates.notChasing) waitReasonBits.push('mid-range chase')
+    if (!entryModel.gates.structureOk) waitReasonBits.push('CHoCH risk')
+    if (entryModel.forbidRetracementShort) waitReasonBits.push('discount retracement forbidden')
+  }
 
   return {
     asset: 'SOL',
@@ -397,18 +445,29 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
       execution: safeExecution,
       tradeSetup,
       tradeSetupReason: entryModel.reason,
+      entryMode: entryModel.entryMode,
       grossRisk: roundN(rr.grossRisk, 4),
       grossReward: roundN(rr.grossReward, 4),
       grossRR: roundN(rr.grossRR, 2),
       netRR: roundN(rr.netRR, 2),
       feeNote: 'tier-0 taker-taker 0.045% each side',
+      gates: {
+        confirmation,
+        structureOk: entryModel.gates.structureOk,
+        modelComplete: entryModel.gates.modelComplete,
+        modelLabel: entryModel.gates.modelLabel,
+        notChasing: entryModel.gates.notChasing,
+        netRrOk: rrOk,
+        execution: safeExecution,
+        waitReasons: waitReasonBits,
+      },
     },
     smc: {
       structureSummary: smc.structureSummary,
       unusedFvg,
       invalidationExtreme: smc.invalidationExtreme,
-      swingLowTp: direction === 'Short' ? smc.takeProfitSwing : smc.takeProfitSwing,
-      discountNote: `Close ${bar.c.toFixed(3)} at position ${smc.dealingRange.position.toFixed(3)} of ${smc.dealingRange.low.toFixed(3)}–${smc.dealingRange.high.toFixed(3)} (${smc.location}).`,
+      swingLowTp: smc.takeProfitSwing,
+      discountNote,
       location: smc.location,
       lastBosLabel:
         direction === 'Short'
@@ -472,21 +531,24 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
       implemented: [
         'Closed 1H bars only (open bar dropped)',
         'Official Entry / SL / TP published together',
-        'SL = structural invalidation ± 0.25×ATR(14), tick-rounded',
+        'SL = structural invalidation ± 0.25×ATR(14), tick-rounded; never widen vs prior',
         'Confirmation vs Execution locked separately (CONFIRMED ≠ READY)',
         'Retracement Short in 1H discount forbidden',
         'No inventing 4H packs',
         'No live order placement',
-        'Gross/net R:R with tier-0 taker-taker 0.045%',
+        'Gross/net R:R with tier-0 taker-taker 0.045%; preferred 1:2 does not alone upgrade WAIT→READY',
         'Classic TA cross-check (EMA/SMA, ADX/DI, RSI, MACD, Stoch, BB, CCI, vol)',
         'Live mid labeled live mid only',
+        'Do not chase mid-range consolidation; wick ≠ close confirmation',
+        'READY needs tight Entry Model + structure + net R:R ≥ 1:2 + CONFIRMED',
       ],
       approximate: [
-        'SMC BOS/CHoCH/FVG/displacement narrative vs bot prompt (no full rules dump)',
+        'SMC BOS/CHoCH/FVG/displacement narrative vs full bot prompt dump',
         'Conviction heuristic (not calibrated win probability)',
-        'Entry Model READY thresholds (momentum / retest / retracement)',
-        'Invalidation swing selection when multiple candidates exist',
-        '4H confluence omitted until a published pack ingest exists',
+        'Exact Entry Model READY thresholds vs Ko bot rubric',
+        'Invalidation when multiple post-sweep highs compete',
+        '4H pack ingest / confluence scoring',
+        'Funding close-print timestamp semantics',
       ],
     },
   }

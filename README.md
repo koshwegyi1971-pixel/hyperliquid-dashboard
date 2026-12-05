@@ -28,7 +28,9 @@ npx tsx scripts/validate-sample.mts
 
 ## Data
 
-- **Official pack:** computed client-side on closed bars only (open bar dropped). Recomputes when the latest closed 1H identity changes.
+- **Official pack:** deterministic client-side TA/SMC on closed bars only (open bar dropped). No LLM per candle.
+- **Recompute:** hour-aligned — aggressive near each 1H close, slow mid-bar identity checks. Official fields rewrite only when the closed-bar identity changes. Session-persisted last pack + never-widen SL.
 - **Live market:** Hyperliquid public `info` API (`metaAndAssetCtxs`, `candleSnapshot`, `fundingHistory`).
 - **Seed fallback:** static sample report if compute fails.
 - **4H:** never invented — shown unavailable until a published pack ingest exists.
+- **READY gates:** Confirmation CONFIRMED + intact structure + tight Entry Model + not mid-range chasing + net R:R ≥ 1:2 after fees. CONFIRMED ≠ READY.

@@ -52,11 +52,27 @@ export interface OfficialReport {
     execution: LockedStatus
     tradeSetup: TradeSetupStatus
     tradeSetupReason: string
+    entryMode?:
+      | 'momentum'
+      | 'breakout-retest'
+      | 'retracement'
+      | 'closed-structure'
+      | 'none'
     grossRisk: number
     grossReward: number
     grossRR: number
     netRR: number
     feeNote: string
+    gates?: {
+      confirmation: LockedStatus
+      structureOk: boolean
+      modelComplete: boolean
+      modelLabel: string
+      notChasing: boolean
+      netRrOk: boolean
+      execution: LockedStatus
+      waitReasons: string[]
+    }
   }
   smc: {
     structureSummary: string
