@@ -8,6 +8,17 @@ import type { Bar } from './indicators'
 import { atr } from './indicators'
 import type { Direction } from '../data/types'
 
+/** Momentum body/range gate (strict). */
+const MOMENTUM_BODY_RANGE = 0.55
+/** Softened body/range for extreme high-range / high-vol dumps. */
+const MOMENTUM_EXTREME_BODY_RANGE = 0.45
+/** Range must be ≥ this × ATR(14) to use the softened Momentum body gate. */
+const MOMENTUM_EXTREME_RANGE_ATR = 3
+/** Volume must be ≥ this × SMA20 to use the softened Momentum body gate. */
+const MOMENTUM_EXTREME_VOL = 2
+/** Max age (closed 1H bars) for a bearish BOS to unlock Breakout Retest Short in discount. */
+const FRESH_BOS_MAX_AGE_BARS = 8
+
 export interface SwingPoint {
   index: number
   time: number
@@ -153,7 +164,14 @@ function mmtLabel(ms: number): string {
   }).format(new Date(ms))
 }
 
-function detectDisplacement(bars: Bar[], lookback = 48): SmcSnapshot['displacement'] {
+/**
+ * Most recent qualifying displacement in the lookback (not max-range).
+ * Preferring recency keeps Momentum age≤1 meaningful after mega-candles.
+ */
+export function detectDisplacement(
+  bars: Bar[],
+  lookback = 48,
+): SmcSnapshot['displacement'] {
   const atrSeries = atr(bars, 14)
   const start = Math.max(1, bars.length - lookback)
   let best: SmcSnapshot['displacement'] = null
@@ -165,11 +183,47 @@ function detectDisplacement(bars: Bar[], lookback = 48): SmcSnapshot['displaceme
     // Displacement: range >> ATR and body substantial
     if (range < a * 2.2 || body < a * 0.9) continue
     const direction: Direction = bars[i].c < bars[i].o ? 'Short' : 'Long'
-    if (!best || range > best.range) {
-      best = { index: i, time: bars[i].t, direction, range, body }
-    }
+    // Always take a later qualifying bar (most recent wins over larger stale range)
+    best = { index: i, time: bars[i].t, direction, range, body }
   }
   return best
+}
+
+function barIndexForTime(bars: Bar[], time: number): number {
+  for (let i = bars.length - 1; i >= 0; i--) {
+    if (bars[i].t === time) return i
+  }
+  return -1
+}
+
+/** Age in closed bars of a BOS confirmation time (0 = this bar). */
+export function bosAgeBars(bars: Bar[], bos: BosEvent | null | undefined): number | null {
+  if (!bos) return null
+  const idx = barIndexForTime(bars, bos.time)
+  if (idx < 0) return null
+  return bars.length - 1 - idx
+}
+
+function momentumBodyGate(
+  body: number,
+  range: number,
+  atr14: number | null,
+  volVsSma20: number,
+): boolean {
+  if (range <= 0) return false
+  const bodyRange = body / range
+  if (bodyRange > MOMENTUM_BODY_RANGE) return true
+  // Extreme dump soften: high-range + high-vol → allow body≥ATR or body/range≥0.45
+  if (
+    atr14 != null &&
+    atr14 > 0 &&
+    range >= atr14 * MOMENTUM_EXTREME_RANGE_ATR &&
+    volVsSma20 >= MOMENTUM_EXTREME_VOL &&
+    (bodyRange >= MOMENTUM_EXTREME_BODY_RANGE || body >= atr14)
+  ) {
+    return true
+  }
+  return false
 }
 
 /**
@@ -486,13 +540,15 @@ export function classifyEntryModel(
     modelLabel: 'no tight Entry Model',
   }
 
+  const atr14 = atr(bars, 14)[i]
+
   // Momentum: displacement on this/prior bar, aligned close, volume, not mid-range chase
   const momentumNow =
     smc.displacement &&
     smc.displacement.direction === smc.direction &&
     i - smc.displacement.index <= 1 &&
     range > 0 &&
-    body / range > 0.55 &&
+    momentumBodyGate(body, range, atr14, volVsSma20) &&
     volVsSma20 >= 0.85 &&
     notChasing &&
     structureOk
@@ -528,24 +584,40 @@ export function classifyEntryModel(
     }
   }
 
-  // Breakout retest: rejection of a recent BOS level from the correct side (not discount chase)
-  if (smc.direction === 'Short' && !forbidRetracementShort && notChasing) {
-    const levels = [
-      ...smc.recentBearishBos.map((e) => e.level),
-      smc.lastBearishBos?.level,
-    ].filter((n): n is number => n != null)
-    for (const lvl of levels) {
+  // Breakout retest: rejection of a recent BOS level from the correct side.
+  // Discount normally blocks this path, but a *fresh* bearish BOS unlocks
+  // Breakout Retest Short (FVG Retracement Short in discount stays forbidden).
+  if (smc.direction === 'Short' && notChasing && structureOk) {
+    const bosCandidates = [
+      ...smc.recentBearishBos,
+      ...(smc.lastBearishBos ? [smc.lastBearishBos] : []),
+    ]
+    const seen = new Set<number>()
+    for (const bos of bosCandidates) {
+      const lvl = bos.level
+      if (seen.has(lvl)) continue
+      seen.add(lvl)
+      const age = bosAgeBars(bars, bos)
+      // Fresh = confirmed on a prior bar (not this breakout bar) and still recent.
+      // Same-bar BOS close-through is a breakout, not a retest.
+      const freshBos =
+        age != null && age >= 1 && age <= FRESH_BOS_MAX_AGE_BARS
+      // In discount, only allow when the retested BOS itself is fresh
+      if (forbidRetracementShort && !freshBos) continue
       const retest =
         bar.h >= lvl * 0.998 &&
         bar.c < lvl &&
         bearishClose &&
         body / Math.max(range, 1e-9) > 0.35
       if (retest) {
+        const discountNote = forbidRetracementShort
+          ? ` (discount allowed via fresh bearish BOS age ${age})`
+          : ''
         return {
           tradeSetup: 'READY',
           entryMode: 'breakout-retest',
           forbidRetracementShort,
-          reason: `Breakout Retest Entry — rejection of bearish BOS level ${fmtPx(lvl)}`,
+          reason: `Breakout Retest Entry — rejection of bearish BOS level ${fmtPx(lvl)}${discountNote}`,
           gates: {
             structureOk,
             modelComplete: true,
