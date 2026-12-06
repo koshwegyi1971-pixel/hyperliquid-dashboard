@@ -70,7 +70,7 @@ export interface OfficialReport {
       modelLabel: string
       notChasing: boolean
       netRrOk: boolean
-      /** 1H TA confirms 4H SMC direction (not a second Entry). */
+      /** 1H TA confirms 30M SMC direction (not a second Entry). */
       ta1hOk?: boolean
       ta1h?: {
         rsiOk: boolean
@@ -82,7 +82,14 @@ export interface OfficialReport {
         emaReason: string
         volVsSma20: number | null
       }
-      entrySource?: '4H SMC' | '1H SMC'
+      /** Optional 4H bias gate — never Entry/SL/TP. */
+      bias4hOk?: boolean
+      bias4h?: {
+        available: boolean
+        direction: Direction | null
+        summary: string
+      }
+      entrySource?: '30M SMC' | '4H SMC' | '1H SMC'
       entrySourceReason?: string
       levelPickReason?: string
       execution: LockedStatus

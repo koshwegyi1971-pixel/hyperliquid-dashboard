@@ -1,8 +1,9 @@
 /**
- * SOL Desk closed-candle engine (4H SMC + 1H TA stack).
- * Official Entry / SL / TP / Direction from closed 4H SMC only.
- * Trade Setup / Execution READY requires 1H TA confirming 4H direction
- * and net R:R ≥ 1:2 vs those 4H levels. 15M confirm is separate (notify).
+ * SOL 15M Desk closed-candle engine (30M SMC + 1H TA + optional 4H bias).
+ * Official Entry / SL / TP / Direction from closed 30M SMC only.
+ * Trade Setup / Execution READY requires 1H TA confirming 30M direction
+ * (1H conflict → no trade / not READY), optional 4H bias alignment,
+ * and net R:R ≥ 1:2 vs those 30M levels. 15M confirm is separate (notify).
  */
 
 import type { OfficialReport } from '../data/types'
@@ -28,15 +29,18 @@ export const TICK = 0.0001
 export const TAKER_FEE = 0.00045 // 0.045% each side
 export const BOT_URL = 'https://x.ai/bot/P_210RCGN2dFGt7Ovf3kz'
 export const VENUE = 'Hyperliquid USDC perps only (SOL)'
-export const TF_4H_MS = 4 * 60 * 60 * 1000
+export const TF_30M_MS = 30 * 60 * 1000
 export const TF_1H_MS = 60 * 60 * 1000
+export const TF_4H_MS = 4 * 60 * 60 * 1000
 
 export interface EngineInput {
-  /** Closed + optional open 4H bars — official SMC Entry/SL/TP source. */
-  candles4h: Bar[]
+  /** Closed + optional open 30M bars — official SMC Entry/SL/TP source. */
+  candles30m: Bar[]
   /** Closed + optional open 1H bars — TA confirmation only (not Entry). */
   candles1h: Bar[]
-  /** @deprecated Use candles1h + candles4h. Kept for transitional callers. */
+  /** Closed + optional open 4H bars — optional bias gate (not Entry). */
+  candles4h?: Bar[]
+  /** @deprecated Use candles30m. Kept for transitional callers. */
   candles?: Bar[]
   nowMs?: number
   fundingHistory?: { time: number; fundingRate: number }[]
@@ -176,10 +180,10 @@ function netRR(
 }
 
 /**
- * Prefer structural 4H Entry above/below spot (pullback) so mid is not glued
- * to Entry. Falls back to last closed 4H close for continuation.
+ * Prefer structural 30M Entry above/below spot (pullback) so mid is not glued
+ * to Entry. Falls back to last closed 30M close for continuation.
  */
-export function pickStructural4hEntry(args: {
+export function pickStructural30mEntry(args: {
   direction: 'Short' | 'Long'
   close: number
   smc: ReturnType<typeof analyzeSmc>
@@ -187,30 +191,29 @@ export function pickStructural4hEntry(args: {
   const { direction, close, smc } = args
   if (direction === 'Short') {
     const fvg = smc.unusedBearishFvg
-    // Pullback into unused bearish FVG above spot — structural, not chase at discount close
     if (fvg && fvg.bottom > close * 1.001) {
       const mid = (fvg.top + fvg.bottom) / 2
       return {
         entry: roundN(mid, 4),
-        reason: `4H unused bearish FVG mid ${fvg.bottom.toFixed(3)}–${fvg.top.toFixed(3)}`,
+        reason: `30M unused bearish FVG mid ${fvg.bottom.toFixed(3)}–${fvg.top.toFixed(3)}`,
       }
     }
     const bos = smc.lastBearishBos
     if (bos && bos.level > close * 1.002) {
       return {
         entry: roundN(bos.level, 4),
-        reason: `4H bearish BOS retest ${bos.level.toFixed(3)}`,
+        reason: `30M bearish BOS retest ${bos.level.toFixed(3)}`,
       }
     }
     if (smc.dealingRange.mid > close * 1.002) {
       return {
         entry: roundN(smc.dealingRange.mid, 4),
-        reason: '4H dealing-range equilibrium (pullback Short)',
+        reason: '30M dealing-range equilibrium (pullback Short)',
       }
     }
     return {
       entry: roundN(close, 4),
-      reason: '4H closed-structure close (no higher PD/BOS/FVG pullback)',
+      reason: '30M closed-structure close (no higher PD/BOS/FVG pullback)',
     }
   }
 
@@ -219,30 +222,34 @@ export function pickStructural4hEntry(args: {
     const mid = (fvg.top + fvg.bottom) / 2
     return {
       entry: roundN(mid, 4),
-      reason: `4H unused bullish FVG mid ${fvg.bottom.toFixed(3)}–${fvg.top.toFixed(3)}`,
+      reason: `30M unused bullish FVG mid ${fvg.bottom.toFixed(3)}–${fvg.top.toFixed(3)}`,
     }
   }
   const bos = smc.lastBullishBos
   if (bos && bos.level < close * 0.998) {
     return {
       entry: roundN(bos.level, 4),
-      reason: `4H bullish BOS retest ${bos.level.toFixed(3)}`,
+      reason: `30M bullish BOS retest ${bos.level.toFixed(3)}`,
     }
   }
   if (smc.dealingRange.mid < close * 0.998) {
     return {
       entry: roundN(smc.dealingRange.mid, 4),
-      reason: '4H dealing-range equilibrium (pullback Long)',
+      reason: '30M dealing-range equilibrium (pullback Long)',
     }
   }
   return {
     entry: roundN(close, 4),
-    reason: '4H closed-structure close (no lower PD/BOS/FVG pullback)',
+    reason: '30M closed-structure close (no lower PD/BOS/FVG pullback)',
   }
 }
 
+/** @deprecated Alias — prefer pickStructural30mEntry. */
+export const pickStructural4hEntry = pickStructural30mEntry
+
 function convictionScore(args: {
   taAgrees: boolean
+  biasAgrees: boolean
   adx: number
   diLead: boolean
   setupReady: boolean
@@ -255,6 +262,7 @@ function convictionScore(args: {
   // Heuristic completeness score — not a calibrated win probability.
   let score = 30
   if (args.taAgrees) score += 14
+  if (args.biasAgrees) score += 4
   if (args.adx >= 25) score += 6
   if (args.adx >= 40) score += 3
   if (args.diLead) score += 5
@@ -270,19 +278,19 @@ function convictionScore(args: {
 
 export function computeOfficialPack(input: EngineInput): OfficialReport {
   const nowMs = input.nowMs ?? Date.now()
-  const candles4h = input.candles4h ?? input.candles
+  const candles30m = input.candles30m ?? input.candles
   const candles1h = input.candles1h ?? input.candles
-  if (!candles4h?.length) {
-    throw new Error('Need 4H candles for official SMC Entry/SL/TP')
+  if (!candles30m?.length) {
+    throw new Error('Need 30M candles for official SMC Entry/SL/TP')
   }
   if (!candles1h?.length) {
     throw new Error('Need 1H candles for TA confirmation')
   }
 
-  const { closed: closed4h, openDropped: open4h } = dropOpenBar(
-    candles4h,
+  const { closed: closed30m, openDropped: open30m } = dropOpenBar(
+    candles30m,
     nowMs,
-    TF_4H_MS,
+    TF_30M_MS,
   )
   const { closed: closed1h, openDropped: open1h } = dropOpenBar(
     candles1h,
@@ -290,27 +298,27 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
     TF_1H_MS,
   )
 
-  if (closed4h.length < 220) {
-    throw new Error(`Need ≥220 closed 4H bars, got ${closed4h.length}`)
+  if (closed30m.length < 220) {
+    throw new Error(`Need ≥220 closed 30M bars, got ${closed30m.length}`)
   }
   if (closed1h.length < 220) {
     throw new Error(`Need ≥220 closed 1H bars, got ${closed1h.length}`)
   }
 
-  const series4h = closed4h.length > 280 ? closed4h.slice(-280) : closed4h
+  const series30m = closed30m.length > 560 ? closed30m.slice(-560) : closed30m
   const series1h = closed1h.length > 840 ? closed1h.slice(-840) : closed1h
-  const quality4h = validateSeries(series4h, TF_4H_MS)
+  const quality30m = validateSeries(series30m, TF_30M_MS)
   const quality1h = validateSeries(series1h, TF_1H_MS)
 
-  const i4 = series4h.length - 1
-  const bar4 = series4h[i4]
+  const i30 = series30m.length - 1
+  const bar30 = series30m[i30]
   const i1 = series1h.length - 1
   const closes1h = series1h.map((b) => b.c)
   const volumes1h = series1h.map((b) => b.v)
 
-  const atrSeries4 = atr(series4h, 14)
-  const atr14 = atrSeries4[i4]
-  if (atr14 == null) throw new Error('4H ATR unavailable')
+  const atrSeries30 = atr(series30m, 14)
+  const atr14 = atrSeries30[i30]
+  if (atr14 == null) throw new Error('30M ATR unavailable')
 
   // ——— 1H classic TA (confirm only; never Entry) ———
   const e9 = ema(closes1h, 9)[i1]!
@@ -342,15 +350,15 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
         ? 'bullish'
         : 'mixed'
 
-  // ——— 4H SMC — sole official levels source ———
-  const smc = analyzeSmc(series4h, '4H')
-  const volSma4 = sma(
-    series4h.map((b) => b.v),
+  // ——— 30M SMC — sole official levels source ———
+  const smc = analyzeSmc(series30m, '30M')
+  const volSma30 = sma(
+    series30m.map((b) => b.v),
     20,
-  )[i4]
-  const volRatio4 =
-    volSma4 != null && volSma4 > 0 ? series4h[i4].v / volSma4 : 0
-  const entryModel = classifyEntryModel(series4h, smc, volRatio4, '4H')
+  )[i30]
+  const volRatio30 =
+    volSma30 != null && volSma30 > 0 ? series30m[i30].v / volSma30 : 0
+  const entryModel = classifyEntryModel(series30m, smc, volRatio30, '30M')
 
   const ta1h = confirm1hTa({
     candles: series1h,
@@ -358,36 +366,64 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
     nowMs: series1h[i1].t + TF_1H_MS + 60_000,
   })
 
-  const body = bar4.c - bar4.o
-  const range = bar4.h - bar4.l
-  const upperWick = bar4.h - Math.max(bar4.o, bar4.c)
-  const lowerWick = Math.min(bar4.o, bar4.c) - bar4.l
+  const body = bar30.c - bar30.o
+  const range = bar30.h - bar30.l
+  const upperWick = bar30.h - Math.max(bar30.o, bar30.c)
+  const lowerWick = Math.min(bar30.o, bar30.c) - bar30.l
   const weakBar =
-    (range > 0 && Math.abs(body) / range < 0.25) || volRatio4 < 0.5
+    (range > 0 && Math.abs(body) / range < 0.25) || volRatio30 < 0.5
 
-  // Direction from 4H SMC; 1H TA does not flip without 4H CHoCH
+  // Direction from 30M SMC; 1H TA does not flip without 30M CHoCH
   let direction = smc.direction
   if (!ta1h.ok && smc.chochAgainstBias) {
     direction = direction === 'Short' ? 'Long' : 'Short'
   }
 
-  const structural = pickStructural4hEntry({
+  // ——— Optional 4H bias (not Entry) ———
+  let bias4hOk = true
+  let bias4hAvailable = false
+  let bias4hDirection: 'Short' | 'Long' | null = null
+  let bias4hSummary = '4H bias not evaluated'
+  let open4h: Bar | null = null
+  let fourHWindowLabel = ''
+
+  if (input.candles4h?.length) {
+    const dropped = dropOpenBar(input.candles4h, nowMs, TF_4H_MS)
+    open4h = dropped.openDropped
+    const closed4h = dropped.closed
+    if (closed4h.length >= 50) {
+      const series4h = closed4h.length > 280 ? closed4h.slice(-280) : closed4h
+      const smc4h = analyzeSmc(series4h, '4H')
+      bias4hAvailable = true
+      bias4hDirection = smc4h.direction
+      bias4hOk = smc4h.direction === direction
+      const win = formatWindow(series4h[series4h.length - 1].t, TF_4H_MS)
+      fourHWindowLabel = `${win.mmtLabel} · ${win.dateLabel}`
+      bias4hSummary = bias4hOk
+        ? `4H bias PASS — aligns with 30M ${direction}`
+        : `4H bias WAIT — 4H ${smc4h.direction} conflicts with 30M ${direction}`
+    } else {
+      bias4hSummary = `4H bias skipped — need ≥50 closed 4H bars, got ${closed4h.length}`
+    }
+  }
+
+  const structural = pickStructural30mEntry({
     direction,
-    close: bar4.c,
+    close: bar30.c,
     smc,
   })
   let entry = structural.entry
 
-  // Retracement Short in 4H discount: do not pin Entry inside unused bearish FVG at the close
+  // Retracement Short in 30M discount: do not pin Entry inside unused bearish FVG at the close
   if (
     direction === 'Short' &&
     entryModel.forbidRetracementShort &&
     structural.reason.includes('FVG') &&
     smc.unusedBearishFvg &&
-    bar4.c >= smc.unusedBearishFvg.bottom &&
-    bar4.c <= smc.unusedBearishFvg.top
+    bar30.c >= smc.unusedBearishFvg.bottom &&
+    bar30.c <= smc.unusedBearishFvg.top
   ) {
-    entry = roundN(bar4.c, 4)
+    entry = roundN(bar30.c, 4)
   }
 
   const atrBuffer = 0.25 * atr14
@@ -398,7 +434,7 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
     atrBuffer,
     defaultInv: smc.invalidationExtreme,
     defaultTp: smc.takeProfitSwing,
-    series: series4h,
+    series: series30m,
     displacement: smc.displacement,
     tick: TICK,
     takerFee: TAKER_FEE,
@@ -409,7 +445,7 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
     if (stopLoss <= entry) stopLoss = roundToTick(entry + atrBuffer, TICK, 'up')
     if (takeProfit >= entry) {
       takeProfit = roundToTick(
-        Math.min(...series4h.map((b) => b.l)),
+        Math.min(...series30m.map((b) => b.l)),
         TICK,
         'nearest',
       )
@@ -418,7 +454,7 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
     if (stopLoss >= entry) stopLoss = roundToTick(entry - atrBuffer, TICK, 'down')
     if (takeProfit <= entry) {
       takeProfit = roundToTick(
-        Math.max(...series4h.map((b) => b.h)),
+        Math.max(...series30m.map((b) => b.h)),
         TICK,
         'nearest',
       )
@@ -441,11 +477,13 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
   const notChasing = entryModel.gates.notChasing
   const ta1hOk = ta1h.ok
 
-  // READY: 4H structure intact + 1H TA confirms + R:R vs 4H levels (CONFIRMED ≠ READY)
-  const setupReady = structureOk && ta1hOk && rrOk && notChasing
+  // READY: 30M structure intact + 1H TA confirms + optional 4H bias + R:R
+  // (CONFIRMED ≠ READY). 1H conflict → not READY.
+  const setupReady =
+    structureOk && ta1hOk && rrOk && notChasing && bias4hOk
   const tradeSetup = setupReady ? 'READY' : 'WAIT'
   const confirmation: OfficialReport['official']['confirmation'] =
-    quality4h.gaps === 0 && quality4h.invalidOhlc === 0 ? 'CONFIRMED' : 'NONE'
+    quality30m.gaps === 0 && quality30m.invalidOhlc === 0 ? 'CONFIRMED' : 'NONE'
   const safeExecution: OfficialReport['official']['execution'] =
     confirmation === 'CONFIRMED' && tradeSetup === 'READY'
       ? 'READY'
@@ -459,6 +497,7 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
 
   const conviction = convictionScore({
     taAgrees: ta1hOk,
+    biasAgrees: bias4hOk,
     adx: adxPack.adx[i1] ?? 0,
     diLead: ta1h.diLead,
     setupReady: tradeSetup === 'READY',
@@ -470,10 +509,10 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
   })
 
   const crossCheckDecision = ta1hOk
-    ? `1H TA confirms 4H SMC ${direction}; Entry/SL/TP are 4H SMC (${structural.reason}). Trade Setup ${tradeSetup}. Net R:R ${rrOk ? 'meets' : 'misses'} preferred 1:2 after fees — that alone does not upgrade WAIT→READY.`
-    : `1H TA does not confirm 4H SMC ${smc.direction} (${ta1h.summary}); keep Direction ${direction} absent confirmed 4H CHoCH; Trade Setup ${tradeSetup}. Official levels remain 4H SMC — 1H is not a second Entry.`
+    ? `1H TA confirms 30M SMC ${direction}; Entry/SL/TP are 30M SMC (${structural.reason}). ${bias4hSummary}. Trade Setup ${tradeSetup}. Net R:R ${rrOk ? 'meets' : 'misses'} preferred 1:2 after fees — that alone does not upgrade WAIT→READY.`
+    : `1H TA does not confirm 30M SMC ${smc.direction} (${ta1h.summary}); keep Direction ${direction} absent confirmed 30M CHoCH; Trade Setup ${tradeSetup} (1H conflict → no trade). Official levels remain 30M SMC — 1H is not a second Entry.`
 
-  const closeMs = bar4.t + TF_4H_MS
+  const closeMs = bar30.t + TF_30M_MS
   const fundingSorted = [...(input.fundingHistory ?? [])].sort(
     (a, b) => a.time - b.time,
   )
@@ -494,7 +533,7 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
     direction === 'Short' && smc.unusedBearishFvg
       ? `${smc.unusedBearishFvg.bottom.toFixed(3)}–${smc.unusedBearishFvg.top.toFixed(3)} (unused bearish FVG${
           entryModel.forbidRetracementShort
-            ? '; not official Entry when 4H close sits in discount retracement'
+            ? '; not official Entry when 30M close sits in discount retracement'
             : ''
         })`
       : direction === 'Long' && smc.unusedBullishFvg
@@ -502,31 +541,34 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
         : 'none noted on this close'
 
   const discountNote = smc.secondaryRange
-    ? `4H close ${bar4.c.toFixed(3)} at position ${smc.dealingRange.position.toFixed(3)} of ${smc.dealingRange.low.toFixed(3)}–${smc.dealingRange.high.toFixed(3)} and ${smc.secondaryRange.position.toFixed(3)} of ${smc.secondaryRange.low.toFixed(3)}–${smc.secondaryRange.high.toFixed(3)} (${smc.location}).`
-    : `4H close ${bar4.c.toFixed(3)} at position ${smc.dealingRange.position.toFixed(3)} of ${smc.dealingRange.low.toFixed(3)}–${smc.dealingRange.high.toFixed(3)} (${smc.location}).`
+    ? `30M close ${bar30.c.toFixed(3)} at position ${smc.dealingRange.position.toFixed(3)} of ${smc.dealingRange.low.toFixed(3)}–${smc.dealingRange.high.toFixed(3)} and ${smc.secondaryRange.position.toFixed(3)} of ${smc.secondaryRange.low.toFixed(3)}–${smc.secondaryRange.high.toFixed(3)} (${smc.location}).`
+    : `30M close ${bar30.c.toFixed(3)} at position ${smc.dealingRange.position.toFixed(3)} of ${smc.dealingRange.low.toFixed(3)}–${smc.dealingRange.high.toFixed(3)} (${smc.location}).`
 
-  const verified = quality4h.gaps === 0 && quality4h.invalidOhlc === 0
+  const verified = quality30m.gaps === 0 && quality30m.invalidOhlc === 0
 
   const waitReasonBits: string[] = []
   if (tradeSetup === 'WAIT') {
-    if (!structureOk) waitReasonBits.push('4H CHoCH risk')
+    if (!structureOk) waitReasonBits.push('30M CHoCH risk')
     if (!ta1hOk) waitReasonBits.push('1H TA not confirming')
+    if (!bias4hOk) waitReasonBits.push('4H bias conflict')
     if (!rrOk) waitReasonBits.push('net R:R below 1:2')
-    if (!notChasing) waitReasonBits.push('4H mid-range chase')
+    if (!notChasing) waitReasonBits.push('30M mid-range chase')
   }
 
   const tradeSetupReason = setupReady
-    ? `4H SMC ${direction} levels + 1H TA confirm + net R:R ${rr.netRR.toFixed(2)} — Trade Setup READY (${structural.reason})`
+    ? `30M SMC ${direction} levels + 1H TA confirm + 4H bias + net R:R ${rr.netRR.toFixed(2)} — Trade Setup READY (${structural.reason})`
     : [
         entryModel.reason,
         ta1h.summary,
+        bias4hSummary,
         `Entry source: ${structural.reason}`,
         rrOk ? 'net R:R ≥ 1:2' : `net R:R ${rr.netRR.toFixed(2)} < 1:2`,
       ].join('; ')
 
   const openDroppedLabel = [
-    open4h ? `4H ${formatWindow(open4h.t, TF_4H_MS).mmtLabel}` : null,
+    open30m ? `30M ${formatWindow(open30m.t, TF_30M_MS).mmtLabel}` : null,
     open1h ? `1H ${formatWindow(open1h.t, TF_1H_MS).mmtLabel}` : null,
+    open4h ? `4H ${formatWindow(open4h.t, TF_4H_MS).mmtLabel}` : null,
   ]
     .filter(Boolean)
     .join(' · ')
@@ -537,16 +579,16 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
     botUrl: BOT_URL,
     source: 'computed',
     engineNote:
-      'Official Entry/SL/TP from closed Hyperliquid USDC SOL 4H SMC. 1H TA confirms direction only. Live mid is not confirmation. No orders placed.',
-    closeWindow: formatWindow(bar4.t, TF_4H_MS),
+      'Official Entry/SL/TP from closed Hyperliquid USDC SOL 30M SMC. 1H TA confirms direction only. 4H is optional bias (not Entry). Live mid is not confirmation. No orders placed.',
+    closeWindow: formatWindow(bar30.t, TF_30M_MS),
     generatedAtMmt: formatMmtStamp(nowMs),
     generatedAtMs: nowMs,
     candle: {
-      open: bar4.o,
-      high: bar4.h,
-      low: bar4.l,
-      close: bar4.c,
-      volume: bar4.v,
+      open: bar30.o,
+      high: bar30.h,
+      low: bar30.l,
+      close: bar30.c,
+      volume: bar30.v,
       body: roundN(body, 4),
       range: roundN(range, 4),
       upperWick: roundN(upperWick, 4),
@@ -558,9 +600,9 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
     },
     dataQuality: {
       verified,
-      bars: series4h.length,
-      gaps: quality4h.gaps,
-      invalidOhlc: quality4h.invalidOhlc,
+      bars: series30m.length,
+      gaps: quality30m.gaps,
+      invalidOhlc: quality30m.invalidOhlc,
       openBarDropped: openDroppedLabel || 'none',
       indicatorCrossCheck:
         quality1h.gaps === 0 && quality1h.invalidOhlc === 0
@@ -587,8 +629,12 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
       gates: {
         confirmation,
         structureOk,
-        modelComplete: ta1hOk && structureOk,
-        modelLabel: ta1hOk ? '4H SMC + 1H TA' : '1H TA WAIT',
+        modelComplete: ta1hOk && structureOk && bias4hOk,
+        modelLabel: ta1hOk
+          ? bias4hOk
+            ? '30M SMC + 1H TA + 4H bias'
+            : '4H bias WAIT'
+          : '1H TA WAIT',
         notChasing,
         netRrOk: rrOk,
         ta1hOk,
@@ -602,7 +648,13 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
           emaReason: ta1h.emaReason,
           volVsSma20: ta1h.volVsSma20,
         },
-        entrySource: '4H SMC',
+        bias4hOk,
+        bias4h: {
+          available: bias4hAvailable,
+          direction: bias4hDirection,
+          summary: bias4hSummary,
+        },
+        entrySource: '30M SMC',
         entrySourceReason: structural.reason,
         levelPickReason: levelPick.reason,
         execution: safeExecution,
@@ -649,26 +701,30 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
       crossCheckDecision,
     },
     fourH: {
-      available: true,
-      unavailableNote: '',
-      pack: {
-        windowLabel: `${formatWindow(bar4.t, TF_4H_MS).mmtLabel} · ${formatWindow(bar4.t, TF_4H_MS).dateLabel}`,
-        direction,
-        entry,
-        stopLoss: roundN(stopLoss, 4),
-        takeProfit: roundN(takeProfit, 4),
-        conviction,
-        tradeSetup,
-        execution: safeExecution,
-        confirmation,
-        notes: `Official pack — 4H SMC Entry/SL/TP (${structural.reason}; ${levelPick.reason}). 1H TA ${ta1hOk ? 'PASS' : 'WAIT'}.`,
-      },
+      available: bias4hAvailable,
+      unavailableNote: bias4hAvailable
+        ? ''
+        : bias4hSummary || '4H bias unavailable — not gating READY',
+      pack: bias4hAvailable
+        ? {
+            windowLabel: fourHWindowLabel,
+            direction: bias4hDirection ?? direction,
+            entry: 0,
+            stopLoss: 0,
+            takeProfit: 0,
+            conviction: 0,
+            tradeSetup: bias4hOk ? 'ALIGNED' : 'CONFLICT',
+            execution: 'n/a',
+            confirmation: bias4hOk ? 'PASS' : 'WAIT',
+            notes: `${bias4hSummary}. 4H is optional bias only — never Official Entry/SL/TP.`,
+          }
+        : undefined,
     },
     funding: {
       closePrint: nearClose?.fundingRate ?? null,
       closePrintLabel: nearClose
-        ? `${formatMmtShort(nearClose.time)} MMT near 4H close`
-        : 'unavailable at 4H close print',
+        ? `${formatMmtShort(nearClose.time)} MMT near 30M close`
+        : 'unavailable at 30M close print',
       recent: recentFunding,
       note: 'Funding is confluence only — cannot veto Short/Long or upgrade WAIT→READY.',
     },
@@ -686,17 +742,18 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
       stopLoss: null,
       takeProfit: null,
       conviction: null,
-      note: 'Plan levels are none when they would break desk rules or would not improve on official 4H levels. Final Action follows official Entry only.',
+      note: 'Plan levels are none when they would break desk rules or would not improve on official 30M levels. Final Action follows official Entry only.',
     },
     rules: {
       implemented: [
-        'Official Entry / SL / TP from closed 4H SMC only (structure, dealing range / PD, BOS/CHoCH, FVG, sweeps)',
-        '1H closed candles — Technical Indicators confirm 4H direction (RSI, EMA9/21, volume, stack/MACD/DI) — not a second Entry',
-        'Trade Setup READY = 4H structure intact + not mid-range chase + 1H TA PASS + net R:R ≥ 1:2 vs 4H levels',
+        'Official Entry / SL / TP from closed 30M SMC only (structure, dealing range / PD, BOS/CHoCH, FVG, sweeps)',
+        '1H closed candles — Technical Indicators confirm 30M direction (RSI, EMA9/21, volume, stack/MACD/DI) — not a second Entry; 1H conflict → no trade / not READY',
+        '4H closed candles — optional bias gate only (align with 30M); never Entry/SL/TP',
+        'Trade Setup READY = 30M structure intact + not mid-range chase + 1H TA PASS + 4H bias PASS + net R:R ≥ 1:2 vs 30M levels',
         'Confirmation vs Execution locked separately (CONFIRMED ≠ READY)',
         '15M confirm before notify: structure BOS/CHoCH or Entry-zone retest, RSI(14) vs 50, EMA9/EMA21, vol > SMA20 (unchanged)',
-        'SL = 4H structural invalidation ± 0.25×ATR(14), tick-rounded; never widen vs prior',
-        'Retracement Short in 4H discount forbidden when close sits inside unused FVG',
+        'SL = 30M structural invalidation ± 0.25×ATR(14), tick-rounded; never widen vs prior',
+        'Retracement Short in 30M discount forbidden when close sits inside unused FVG',
         'No live order placement',
         'Live mid labeled live mid only',
         'Entry READY notify requires Trade Setup + Execution READY + 15M ok (CONFIRMED alone never notifies)',
@@ -704,8 +761,8 @@ export function computeOfficialPack(input: EngineInput): OfficialReport {
       approximate: [
         'SMC BOS/CHoCH/FVG/displacement narrative vs full bot prompt dump',
         'Conviction heuristic (not calibrated win probability)',
-        '4H structural Entry priority (FVG mid → BOS → EQ → close)',
-        'Soft displacement ATR for continuation dumps on 4H',
+        '30M structural Entry priority (FVG mid → BOS → EQ → close)',
+        'Soft displacement ATR for continuation dumps on 30M',
         '15M Entry-zone pad / BOS lookback vs full Ko notify rubric',
       ],
     },

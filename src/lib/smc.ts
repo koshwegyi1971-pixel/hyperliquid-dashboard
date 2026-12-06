@@ -1,7 +1,7 @@
 /**
- * Smart Money Concepts helpers for SOL desk (4H official Entry/SL/TP;
- * also reused on 15M confirm and unit tests). Swing/BOS/FVG detection is an
- * algorithmic approximation of narrative SMC.
+ * Smart Money Concepts helpers for SOL desk (30M official Entry/SL/TP;
+ * also reused on 15M confirm, optional 4H bias, and unit tests).
+ * Swing/BOS/FVG detection is an algorithmic approximation of narrative SMC.
  */
 
 import type { Bar } from './indicators'
@@ -256,7 +256,7 @@ function momentumBodyGate(
 /**
  * Walk closed bars to infer last in-force bias from close-confirmed BOS/CHoCH.
  * Wick-through alone is never close confirmation.
- * @param tfLabel Label for structure prose (e.g. "4H", "1H", "15M").
+ * @param tfLabel Label for structure prose (e.g. "30M", "1H", "4H", "15M").
  */
 export function analyzeSmc(bars: Bar[], tfLabel = '1H'): SmcSnapshot {
   const swings = findSwings(bars)

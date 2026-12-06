@@ -32,8 +32,8 @@ export interface ReadyAlert {
   detail: string
 }
 
-const ALERT_LOG_KEY = 'sol1h-desk:alert-log-v1'
-const NOTIFIED_KEY = 'sol1h-desk:ready-notified-v1'
+const ALERT_LOG_KEY = 'sol15m-desk:alert-log-v1'
+const NOTIFIED_KEY = 'sol15m-desk:ready-notified-v1'
 const MAX_LOG = 40
 
 export function loadAlertLog(): ReadyAlert[] {

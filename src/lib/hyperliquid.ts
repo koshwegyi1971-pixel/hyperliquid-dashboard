@@ -92,7 +92,7 @@ export async function fetchSolLiveContext(): Promise<LiveMarket> {
 }
 
 async function fetchSolCandles(
-  interval: '1h' | '15m' | '4h',
+  interval: '1h' | '15m' | '30m' | '4h',
   lookbackMs: number,
 ): Promise<LiveCandle[]> {
   const endTime = Date.now()
@@ -128,8 +128,16 @@ export async function fetchSol1hCandles(hours = 900): Promise<LiveCandle[]> {
 }
 
 /**
- * Fetch ~hours of 4H candles for official SMC Entry / SL / TP.
- * Default ~45 days (≥220 closed 4H bars with open-bar headroom).
+ * Fetch ~hours of 30M candles for official SMC Entry / SL / TP.
+ * Default ~14 days (≥220 closed 30M bars with open-bar headroom).
+ */
+export async function fetchSol30mCandles(hours = 14 * 24): Promise<LiveCandle[]> {
+  return fetchSolCandles('30m', hours * 60 * 60 * 1000)
+}
+
+/**
+ * Fetch ~hours of 4H candles for optional bias only (never Entry/SL/TP).
+ * Default ~45 days.
  */
 export async function fetchSol4hCandles(hours = 45 * 24): Promise<LiveCandle[]> {
   return fetchSolCandles('4h', hours * 60 * 60 * 1000)

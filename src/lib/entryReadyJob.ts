@@ -1,7 +1,7 @@
 /**
  * Server-side Entry READY evaluation (no browser required).
  * Mirrors client gates: Trade Setup READY + Execution READY + 15M confirm.ok.
- * Stack: 4H SMC Entry/SL/TP + 1H TA confirm + 15M execution confirm.
+ * Stack: 30M SMC Entry/SL/TP + 1H TA confirm + optional 4H bias + 15M confirm.
  * CONFIRMED alone never notifies. Live-only — no order placement.
  */
 
@@ -14,6 +14,7 @@ import {
 import {
   fetchSol15mCandles,
   fetchSol1hCandles,
+  fetchSol30mCandles,
   fetchSol4hCandles,
   fetchSolFundingHistory,
   fetchSolLiveContext,
@@ -68,7 +69,7 @@ export function resetEntryReadyJobStateForTests() {
 }
 
 /**
- * Fetch live Hyperliquid data, recompute official 4H SMC pack + 1H TA + 15M,
+ * Fetch live Hyperliquid data, recompute official 30M SMC pack + 1H TA + 4H bias + 15M,
  * and optionally send Telegram via `send` when gates pass.
  */
 export async function runEntryReadyJob(args?: {
@@ -81,17 +82,19 @@ export async function runEntryReadyJob(args?: {
   let pack: OfficialReport
   let confirm: Confirm15mResult
   try {
-    const [rows4h, rows1h, rows15, funding, live] = await Promise.all([
-      fetchSol4hCandles(),
+    const [rows30m, rows1h, rows4h, rows15, funding, live] = await Promise.all([
+      fetchSol30mCandles(),
       fetchSol1hCandles(920),
+      fetchSol4hCandles(),
       fetchSol15mCandles(72),
       fetchSolFundingHistory(36),
       fetchSolLiveContext(),
     ])
 
     pack = computeOfficialPack({
-      candles4h: rows4h,
+      candles30m: rows30m,
       candles1h: rows1h,
+      candles4h: rows4h,
       nowMs,
       fundingHistory: funding,
       openInterest: live.openInterest,
