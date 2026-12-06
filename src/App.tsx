@@ -97,10 +97,10 @@ export default function App() {
 
         <div className="hero__copy">
           <p className="hero__venue">{pack.venue}</p>
-          <h1 className="hero__brand">SOL 1H Desk</h1>
+          <h1 className="hero__brand">SOL 15M Desk</h1>
           <p className="hero__lede">
-            4H SMC Entry/SL/TP · 1H TA confirm · 15M execution confirm — pack{' '}
-            <time>{pack.closeWindow.mmtLabel}</time> ·{' '}
+            30M SMC Entry/SL/TP · 1H TA confirm · 4H bias · 15M execution confirm
+            — pack <time>{pack.closeWindow.mmtLabel}</time> ·{' '}
             {pack.closeWindow.dateLabel}. Live mid is context only — never
             confirmation.
           </p>
@@ -154,16 +154,16 @@ export default function App() {
 
           <dl className="levels">
             <Metric
-              label="Official Entry (4H SMC)"
+              label="Official Entry (30M SMC)"
               value={fmtPrice(pack.official.entry)}
               hint={gates?.entrySourceReason}
             />
             <Metric
-              label="Stop Loss (4H SMC)"
+              label="Stop Loss (30M SMC)"
               value={fmtPrice(pack.official.stopLoss)}
             />
             <Metric
-              label="Take Profit (4H SMC)"
+              label="Take Profit (30M SMC)"
               value={fmtPrice(pack.official.takeProfit)}
             />
             <Metric
@@ -204,12 +204,12 @@ export default function App() {
                   detail={gates.confirmation}
                 />
                 <GateRow
-                  label="4H structure"
+                  label="30M structure"
                   ok={gates.structureOk}
                   detail={gates.structureOk ? 'bias intact' : 'CHoCH risk'}
                 />
                 <GateRow
-                  label="Not chasing (4H)"
+                  label="Not chasing (30M)"
                   ok={gates.notChasing}
                   detail={gates.notChasing ? 'clear' : 'mid-range'}
                 />
@@ -217,6 +217,16 @@ export default function App() {
                   label="1H TA confirm"
                   ok={gates.ta1hOk === true}
                   detail={gates.ta1h?.summary ?? gates.modelLabel}
+                />
+                <GateRow
+                  label="4H bias"
+                  ok={gates.bias4hOk !== false}
+                  detail={
+                    gates.bias4h?.summary ??
+                    (gates.bias4hOk === false
+                      ? '4H conflicts with 30M'
+                      : 'aligned / skipped')
+                  }
                 />
                 <GateRow
                   label="Net R:R ≥ 1:2"
@@ -398,10 +408,10 @@ export default function App() {
       <main className="sections">
         <section className="section">
           <header className="section__head">
-            <h2>4H candle identity</h2>
+            <h2>30M candle identity</h2>
             <p>
-              Official closed 4H OHLC for the pack window (SMC Entry source), plus
-              ATR buffer.
+              Official closed 30M OHLC for the pack window (SMC Entry source),
+              plus ATR buffer.
             </p>
           </header>
           <dl className="levels levels--flat">
@@ -431,7 +441,7 @@ export default function App() {
 
         <section className="section">
           <header className="section__head">
-            <h2>4H SMC structure</h2>
+            <h2>30M SMC setup</h2>
             <p>
               Sole source of Official Entry / SL / TP — unused FVG is not Entry
               when discount Short close sits inside the gap.
@@ -463,9 +473,10 @@ export default function App() {
 
         <section className="section">
           <header className="section__head">
-            <h2>1H TA confirm</h2>
+            <h2>1H TA checklist</h2>
             <p>
-              Closed 1H indicators validate 4H direction — not a second SMC Entry.
+              Closed 1H indicators validate 30M direction — not a second SMC
+              Entry. 1H conflict → no trade / not READY.
             </p>
           </header>
           <div className="ta-grid">
@@ -517,28 +528,26 @@ export default function App() {
 
         <section className="section">
           <header className="section__head">
-            <h2>4H official pack</h2>
+            <h2>4H bias (optional)</h2>
             <p>
-              Engine-computed 4H SMC levels — this is the Official Entry / SL / TP
-              source (not confluence-only).
+              Higher-TF bias only — never Official Entry / SL / TP. Conflict with
+              30M setup holds Trade Setup WAIT.
             </p>
           </header>
           {pack.fourH.available && pack.fourH.pack ? (
             <>
-              <p className="section__sub">
-                {pack.fourH.pack.windowLabel}
-              </p>
+              <p className="section__sub">{pack.fourH.pack.windowLabel}</p>
               <dl className="levels levels--flat">
-                <Metric label="Direction" value={pack.fourH.pack.direction} />
-                <Metric label="Entry" value={fmtPrice(pack.fourH.pack.entry)} />
-                <Metric label="SL" value={fmtPrice(pack.fourH.pack.stopLoss)} />
-                <Metric label="TP" value={fmtPrice(pack.fourH.pack.takeProfit)} />
+                <Metric label="4H direction" value={pack.fourH.pack.direction} />
+                <Metric label="Bias" value={pack.fourH.pack.confirmation} />
+                <Metric label="Status" value={pack.fourH.pack.tradeSetup} />
               </dl>
               <p className="prose">{pack.fourH.pack.notes}</p>
             </>
           ) : (
             <p className="banner banner--warn">
-              {pack.fourH.unavailableNote || '4H pack unavailable'}
+              {pack.fourH.unavailableNote ||
+                '4H bias unavailable — not gating READY'}
             </p>
           )}
         </section>
@@ -639,7 +648,7 @@ export default function App() {
         <p>
           Live-only · {pack.source === 'computed' ? 'engine pack' : 'seed pack'} ·{' '}
           {pack.generatedAtMmt} · closed bars only · no paper · no orders ·
-          hour-aligned recompute · Entry READY notify via Telegram / alert log ·
+          30M/1H-aligned recompute · Entry READY notify via Telegram / alert log ·
           background cron /api/cron/entry-ready
         </p>
       </footer>

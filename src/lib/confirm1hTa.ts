@@ -1,8 +1,8 @@
 /**
- * 1H Technical Indicators confirmation for the 4H SMC setup.
+ * 1H Technical Indicators confirmation for the 30M SMC setup.
  * Does NOT publish Entry/SL/TP — only PASS/WAIT gates that 1H TA agrees
- * with the official 4H direction. RSI, EMA9/21, volume, plus existing
- * desk stack (EMA alignment, MACD bias, DI lead).
+ * with the official 30M direction. RSI, EMA9/21, volume, plus existing
+ * desk stack (EMA alignment, MACD bias, DI lead). 1H conflict → WAIT / no trade.
  */
 
 import type { Direction } from '../data/types'
@@ -51,8 +51,8 @@ function dropOpenBar(candles: Bar[], nowMs: number): Bar[] {
 }
 
 /**
- * Evaluate closed 1H TA gates against an official 4H SMC direction.
- * All listed gates must PASS for ok=true.
+ * Evaluate closed 1H TA gates against an official 30M SMC direction.
+ * All listed gates must PASS for ok=true. Conflict → no trade / not READY.
  */
 export function confirm1hTa(input: Confirm1hTaInput): Confirm1hTaResult {
   const nowMs = input.nowMs ?? Date.now()
@@ -144,7 +144,7 @@ export function confirm1hTa(input: Confirm1hTaInput): Confirm1hTaResult {
       : alignment === 'bullish-stack' && macdBias === 'bullish' && diLead
 
   const reasons: string[] = []
-  if (!emaOk) reasons.push('EMA9/21 against 4H direction')
+  if (!emaOk) reasons.push('EMA9/21 against 30M direction')
   if (!rsiOk) reasons.push(short ? 'RSI ≥ 50' : 'RSI ≤ 50')
   if (!volumeOk) reasons.push(`vol ${volRatio.toFixed(2)}× ≤ SMA20`)
   if (!stackOk) {
@@ -155,7 +155,7 @@ export function confirm1hTa(input: Confirm1hTaInput): Confirm1hTaResult {
 
   const ok = emaOk && rsiOk && volumeOk && stackOk
   const summary = ok
-    ? `1H TA PASS — confirms 4H ${input.direction} (RSI ${rsi14.toFixed(1)}, EMA9/21, vol ${volRatio.toFixed(2)}×, ${alignment})`
+    ? `1H TA PASS — confirms 30M ${input.direction} (RSI ${rsi14.toFixed(1)}, EMA9/21, vol ${volRatio.toFixed(2)}×, ${alignment})`
     : `1H TA WAIT — ${reasons.join('; ')}`
 
   return {

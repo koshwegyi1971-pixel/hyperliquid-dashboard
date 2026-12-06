@@ -1,105 +1,77 @@
 /**
- * Replay diagnosis dump wall-clocks through the 4H SMC + 1H TA stack.
- * Also prints a distance comparison vs retired 1H-close Entry style.
- * Times are Asia/Rangoon.
+ * Replay recent wall-clocks through the 30M SMC + 1H TA + 4H bias stack.
  */
-import { computeOfficialPack } from '../src/lib/deskEngine.ts'
+import { analyzeSmc } from '../src/lib/smc.ts'
+import { computeOfficialPack, TF_30M_MS } from '../src/lib/deskEngine.ts'
+import { roundN } from '../src/lib/indicators.ts'
 import {
   fetchSol1hCandles,
+  fetchSol30mCandles,
   fetchSol4hCandles,
   fetchSolFundingHistory,
   fetchSolLiveContext,
 } from '../src/lib/hyperliquid.ts'
-import { analyzeSmc } from '../src/lib/smc.ts'
-import { roundN } from '../src/lib/indicators.ts'
 
-const WINDOWS = [
-  {
-    label: 'after 04:30–05:30 MMT dump (05:35 MMT)',
-    nowMs: Date.UTC(2026, 11, 4, 23, 5, 0), // 5 Dec 05:35 MMT
-  },
-  {
-    label: 'old 1H sample wall (~12:35 MMT)',
-    nowMs: Date.UTC(2026, 11, 5, 6, 5, 0),
-  },
-  {
-    label: 'after 18:30–19:30 MMT dump (19:35 MMT)',
-    nowMs: Date.UTC(2026, 11, 5, 13, 5, 0),
-  },
+const now = Date.now()
+const windows = [
+  { label: 'now', nowMs: now },
+  { label: '−1H', nowMs: now - 3600_000 },
+  { label: '−2H', nowMs: now - 2 * 3600_000 },
 ]
 
-const [rows4h, rows1h, funding, live] = await Promise.all([
-  fetchSol4hCandles(),
+const [rows30m, rows1h, rows4h, funding, live] = await Promise.all([
+  fetchSol30mCandles(),
   fetchSol1hCandles(920),
+  fetchSol4hCandles(),
   fetchSolFundingHistory(72),
   fetchSolLiveContext(),
 ])
 
-const out = []
-for (const w of WINDOWS) {
-  const upto4 = rows4h.filter((r) => r.t + 4 * 3600_000 <= w.nowMs)
+for (const w of windows) {
+  const upto30 = rows30m.filter((r) => r.t + TF_30M_MS <= w.nowMs)
   const upto1 = rows1h.filter((r) => r.t + 3600_000 <= w.nowMs)
-  if (upto4.length < 220 || upto1.length < 220) {
-    out.push({ label: w.label, error: 'insufficient history', nowMs: w.nowMs })
+  const upto4 = rows4h.filter((r) => r.t + 4 * 3600_000 <= w.nowMs)
+  if (upto30.length < 220 || upto1.length < 220) {
+    console.log(JSON.stringify({ label: w.label, skip: 'insufficient bars' }))
     continue
   }
+
   const pack = computeOfficialPack({
-    candles4h: upto4,
+    candles30m: upto30,
     candles1h: upto1,
+    candles4h: upto4,
     nowMs: w.nowMs,
     fundingHistory: funding,
     openInterest: live.openInterest,
-    httpSkewSeconds: 5,
   })
 
-  // Retired 1H-close Entry style for distance compare
   const series1h = upto1.length > 840 ? upto1.slice(-840) : upto1
   const smc1 = analyzeSmc(series1h)
-  const oldEntry = roundN(series1h[series1h.length - 1].c, 4)
   const refPx = series1h[series1h.length - 1].c
+  const oldEntry = roundN(refPx, 4)
 
-  out.push({
-    label: w.label,
-    nowMs: w.nowMs,
-    fourHWindow: pack.closeWindow,
-    fourHClose: pack.candle.close,
-    official: {
-      direction: pack.official.direction,
-      entry: pack.official.entry,
-      stopLoss: pack.official.stopLoss,
-      takeProfit: pack.official.takeProfit,
-      tradeSetup: pack.official.tradeSetup,
-      execution: pack.official.execution,
-      confirmation: pack.official.confirmation,
-      conviction: pack.official.conviction,
-      netRR: pack.official.netRR,
-      entrySource: pack.official.gates?.entrySourceReason,
-      ta1hOk: pack.official.gates?.ta1hOk,
-      waitReasons: pack.official.gates?.waitReasons ?? [],
-    },
-    distance: {
-      refClose1h: refPx,
-      old1hStyleEntry: oldEntry,
-      oldDistFromClose: Math.abs(oldEntry - refPx),
-      new4hEntry: pack.official.entry,
-      newDistFrom1hClose: Math.abs(pack.official.entry - refPx),
-      newDistFrom4hClose: Math.abs(pack.official.entry - pack.candle.close),
-      old1hDirection: smc1.direction,
-    },
-  })
-}
-
-console.log(
-  JSON.stringify(
-    {
-      timezone: 'Asia/Rangoon',
-      stack: '4H SMC Entry/SL/TP + 1H TA confirm (+ 15M unchanged at notify)',
-      windows: out,
-      summary: {
-        note: 'CONFIRMED ≠ READY. READY needs 4H structure + 1H TA PASS + net R:R ≥ 1:2 + not mid-range chase.',
+  console.log(
+    JSON.stringify(
+      {
+        label: w.label,
+        window: pack.closeWindow.mmtLabel,
+        direction: pack.official.direction,
+        entry: pack.official.entry,
+        setup: pack.official.tradeSetup,
+        ta1hOk: pack.official.gates?.ta1hOk,
+        bias4hOk: pack.official.gates?.bias4hOk,
+        entrySource: pack.official.gates?.entrySource,
+        refClose1h: refPx,
+        glued1hStyleEntry: oldEntry,
+        new30mEntry: pack.official.entry,
+        distFrom1hClose: Math.abs(pack.official.entry - refPx),
+        distFrom30mClose: Math.abs(pack.official.entry - pack.candle.close),
+        old1hDirection: smc1.direction,
+        stack: '30M SMC Entry/SL/TP + 1H TA confirm + 4H bias (+ 15M at notify)',
+        note: 'CONFIRMED ≠ READY. READY needs 30M structure + 1H TA PASS + 4H bias + net R:R ≥ 1:2 + not mid-range chase.',
       },
-    },
-    null,
-    2,
-  ),
-)
+      null,
+      2,
+    ),
+  )
+}
