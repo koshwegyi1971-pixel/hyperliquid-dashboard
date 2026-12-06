@@ -99,7 +99,7 @@ export default function App() {
           <p className="hero__venue">{pack.venue}</p>
           <h1 className="hero__brand">SOL 1H Desk</h1>
           <p className="hero__lede">
-            Official closed-candle pack for{' '}
+            4H SMC Entry/SL/TP · 1H TA confirm · 15M execution confirm — pack{' '}
             <time>{pack.closeWindow.mmtLabel}</time> ·{' '}
             {pack.closeWindow.dateLabel}. Live mid is context only — never
             confirmation.
@@ -153,10 +153,17 @@ export default function App() {
           </div>
 
           <dl className="levels">
-            <Metric label="Official Entry" value={fmtPrice(pack.official.entry)} />
-            <Metric label="Stop Loss" value={fmtPrice(pack.official.stopLoss)} />
             <Metric
-              label="Take Profit"
+              label="Official Entry (4H SMC)"
+              value={fmtPrice(pack.official.entry)}
+              hint={gates?.entrySourceReason}
+            />
+            <Metric
+              label="Stop Loss (4H SMC)"
+              value={fmtPrice(pack.official.stopLoss)}
+            />
+            <Metric
+              label="Take Profit (4H SMC)"
               value={fmtPrice(pack.official.takeProfit)}
             />
             <Metric
@@ -197,19 +204,19 @@ export default function App() {
                   detail={gates.confirmation}
                 />
                 <GateRow
-                  label="Structure"
+                  label="4H structure"
                   ok={gates.structureOk}
                   detail={gates.structureOk ? 'bias intact' : 'CHoCH risk'}
                 />
                 <GateRow
-                  label="Entry Model"
-                  ok={gates.modelComplete}
-                  detail={gates.modelLabel}
-                />
-                <GateRow
-                  label="Not chasing"
+                  label="Not chasing (4H)"
                   ok={gates.notChasing}
                   detail={gates.notChasing ? 'clear' : 'mid-range'}
+                />
+                <GateRow
+                  label="1H TA confirm"
+                  ok={gates.ta1hOk === true}
+                  detail={gates.ta1h?.summary ?? gates.modelLabel}
                 />
                 <GateRow
                   label="Net R:R ≥ 1:2"
@@ -220,6 +227,44 @@ export default function App() {
             ) : (
               <p>{pack.official.tradeSetupReason}</p>
             )}
+            {gates?.ta1h ? (
+              <ul
+                className="gate-list"
+                aria-label="1H TA confirm gates"
+                style={{ marginTop: '0.75rem' }}
+              >
+                <GateRow
+                  label="1H RSI(14) vs 50"
+                  ok={gates.ta1h.rsiOk}
+                  detail={
+                    gates.ta1h.rsi14 != null
+                      ? `${gates.ta1h.rsi14.toFixed(1)} ${
+                          isShort ? '(need <50)' : '(need >50)'
+                        }`
+                      : 'unavailable'
+                  }
+                />
+                <GateRow
+                  label="1H EMA9/EMA21"
+                  ok={gates.ta1h.emaOk}
+                  detail={gates.ta1h.emaReason}
+                />
+                <GateRow
+                  label="1H Volume > SMA20"
+                  ok={gates.ta1h.volumeOk}
+                  detail={
+                    gates.ta1h.volVsSma20 != null
+                      ? `${gates.ta1h.volVsSma20.toFixed(2)}×`
+                      : 'unavailable'
+                  }
+                />
+                <GateRow
+                  label="1H stack/MACD/DI"
+                  ok={gates.ta1h.stackOk}
+                  detail={gates.ta1h.stackOk ? 'aligned' : 'mixed / lag'}
+                />
+              </ul>
+            ) : null}
             {gates?.waitReasons?.length ? (
               <p className="setup-block__why">
                 Holding WAIT: {gates.waitReasons.join(' · ')}
@@ -353,8 +398,11 @@ export default function App() {
       <main className="sections">
         <section className="section">
           <header className="section__head">
-            <h2>Candle identity</h2>
-            <p>Official 1H OHLC for the closed pack window, plus ATR buffer.</p>
+            <h2>4H candle identity</h2>
+            <p>
+              Official closed 4H OHLC for the pack window (SMC Entry source), plus
+              ATR buffer.
+            </p>
           </header>
           <dl className="levels levels--flat">
             <Metric label="Open" value={fmtPrice(pack.candle.open)} />
@@ -374,8 +422,8 @@ export default function App() {
           </dl>
           {candles.length > 0 ? (
             <p className="section__foot">
-              Live 1H series: {candles.length} bars
-              {candleError ? ` · ${candleError}` : ''} · open bar dropped ·{' '}
+              Live 1H series: {candles.length} bars (TA confirm only)
+              {candleError ? ` · ${candleError}` : ''} · open bars dropped ·{' '}
               {pack.dataQuality.openBarDropped}
             </p>
           ) : null}
@@ -383,8 +431,11 @@ export default function App() {
 
         <section className="section">
           <header className="section__head">
-            <h2>1H SMC structure</h2>
-            <p>Structure first — unused FVG is not Entry when discount Short.</p>
+            <h2>4H SMC structure</h2>
+            <p>
+              Sole source of Official Entry / SL / TP — unused FVG is not Entry
+              when discount Short close sits inside the gap.
+            </p>
           </header>
           <p className="prose">{pack.smc.structureSummary}</p>
           <dl className="kv">
@@ -412,8 +463,10 @@ export default function App() {
 
         <section className="section">
           <header className="section__head">
-            <h2>Classic TA cross-check</h2>
-            <p>Same verified official 1H series — closed bars only.</p>
+            <h2>1H TA confirm</h2>
+            <p>
+              Closed 1H indicators validate 4H direction — not a second SMC Entry.
+            </p>
           </header>
           <div className="ta-grid">
             <div>
@@ -464,14 +517,16 @@ export default function App() {
 
         <section className="section">
           <header className="section__head">
-            <h2>4H confluence</h2>
-            <p>Confluence only — not a veto. Never invented.</p>
+            <h2>4H official pack</h2>
+            <p>
+              Engine-computed 4H SMC levels — this is the Official Entry / SL / TP
+              source (not confluence-only).
+            </p>
           </header>
-          <p className="banner banner--warn">{pack.fourH.unavailableNote}</p>
-          {pack.fourH.pack ? (
+          {pack.fourH.available && pack.fourH.pack ? (
             <>
               <p className="section__sub">
-                Last published pack · {pack.fourH.pack.windowLabel}
+                {pack.fourH.pack.windowLabel}
               </p>
               <dl className="levels levels--flat">
                 <Metric label="Direction" value={pack.fourH.pack.direction} />
@@ -479,8 +534,13 @@ export default function App() {
                 <Metric label="SL" value={fmtPrice(pack.fourH.pack.stopLoss)} />
                 <Metric label="TP" value={fmtPrice(pack.fourH.pack.takeProfit)} />
               </dl>
+              <p className="prose">{pack.fourH.pack.notes}</p>
             </>
-          ) : null}
+          ) : (
+            <p className="banner banner--warn">
+              {pack.fourH.unavailableNote || '4H pack unavailable'}
+            </p>
+          )}
         </section>
 
         <section className="section">

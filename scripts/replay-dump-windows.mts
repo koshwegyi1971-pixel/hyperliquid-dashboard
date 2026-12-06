@@ -1,95 +1,68 @@
 /**
- * Replay the diagnosis dump windows (04:30–05:30 and 18:30–19:30 MMT on
- * 5 Dec 2026) through computeOfficialPack and report Trade Setup / model.
- * Times are Asia/Rangoon; open times are UTC hour starts.
+ * Replay diagnosis dump wall-clocks through the 4H SMC + 1H TA stack.
+ * Also prints a distance comparison vs retired 1H-close Entry style.
+ * Times are Asia/Rangoon.
  */
 import { computeOfficialPack } from '../src/lib/deskEngine.ts'
 import {
   fetchSol1hCandles,
+  fetchSol4hCandles,
   fetchSolFundingHistory,
   fetchSolLiveContext,
 } from '../src/lib/hyperliquid.ts'
-import { analyzeSmc, classifyEntryModel, bosAgeBars } from '../src/lib/smc.ts'
-import { atr, sma } from '../src/lib/indicators.ts'
+import { analyzeSmc } from '../src/lib/smc.ts'
+import { roundN } from '../src/lib/indicators.ts'
 
-/** 1H open times (UTC) for the closed windows named in the diagnosis. */
 const WINDOWS = [
   {
-    label: '04:30–05:30 MMT',
-    openUtc: Date.UTC(2026, 11, 4, 22, 0, 0), // 5 Dec 04:30 MMT = 4 Dec 22:00 UTC
+    label: 'after 04:30–05:30 MMT dump (05:35 MMT)',
+    nowMs: Date.UTC(2026, 11, 4, 23, 5, 0), // 5 Dec 05:35 MMT
   },
   {
-    label: '18:30–19:30 MMT',
-    openUtc: Date.UTC(2026, 11, 5, 12, 0, 0), // 5 Dec 18:30 MMT = 5 Dec 12:00 UTC
+    label: 'old 1H sample wall (~12:35 MMT)',
+    nowMs: Date.UTC(2026, 11, 5, 6, 5, 0),
+  },
+  {
+    label: 'after 18:30–19:30 MMT dump (19:35 MMT)',
+    nowMs: Date.UTC(2026, 11, 5, 13, 5, 0),
   },
 ]
 
-const rows = await fetchSol1hCandles(920)
-const funding = await fetchSolFundingHistory(48)
-const live = await fetchSolLiveContext()
+const [rows4h, rows1h, funding, live] = await Promise.all([
+  fetchSol4hCandles(),
+  fetchSol1hCandles(920),
+  fetchSolFundingHistory(72),
+  fetchSolLiveContext(),
+])
 
 const out = []
 for (const w of WINDOWS) {
-  const idx = rows.findIndex((r) => r.t === w.openUtc)
-  if (idx < 0) {
-    out.push({ label: w.label, error: 'bar missing', openUtc: w.openUtc })
+  const upto4 = rows4h.filter((r) => r.t + 4 * 3600_000 <= w.nowMs)
+  const upto1 = rows1h.filter((r) => r.t + 3600_000 <= w.nowMs)
+  if (upto4.length < 220 || upto1.length < 220) {
+    out.push({ label: w.label, error: 'insufficient history', nowMs: w.nowMs })
     continue
   }
-  const upto = rows.slice(0, idx + 1)
   const pack = computeOfficialPack({
-    candles: upto,
-    nowMs: w.openUtc + 3600_000 + 5 * 60_000,
+    candles4h: upto4,
+    candles1h: upto1,
+    nowMs: w.nowMs,
     fundingHistory: funding,
     openInterest: live.openInterest,
-    httpSkewSeconds: live.httpSkewSeconds ?? 5,
+    httpSkewSeconds: 5,
   })
-  const series = upto.map((c) => ({
-    t: c.t,
-    o: c.o,
-    h: c.h,
-    l: c.l,
-    c: c.c,
-    v: c.v,
-  }))
-  const smc = analyzeSmc(series)
-  const volumes = series.map((b) => b.v)
-  const volSma = sma(volumes, 20)[series.length - 1]
-  const volRatio = volSma && volSma > 0 ? volumes[series.length - 1] / volSma : 0
-  const model = classifyEntryModel(series, smc, volRatio)
-  const bar = series[series.length - 1]
-  const a = atr(series, 14)[series.length - 1]
-  const body = Math.abs(bar.c - bar.o)
-  const range = bar.h - bar.l
+
+  // Retired 1H-close Entry style for distance compare
+  const series1h = upto1.length > 840 ? upto1.slice(-840) : upto1
+  const smc1 = analyzeSmc(series1h)
+  const oldEntry = roundN(series1h[series1h.length - 1].c, 4)
+  const refPx = series1h[series1h.length - 1].c
+
   out.push({
     label: w.label,
-    openUtc: w.openUtc,
-    ohlc: { o: bar.o, h: bar.h, l: bar.l, c: bar.c, v: bar.v },
-    body,
-    range,
-    bodyRange: range > 0 ? body / range : null,
-    atr14: a,
-    rangeOverAtr: a && a > 0 ? range / a : null,
-    bodyOverAtr: a && a > 0 ? body / a : null,
-    volRatio,
-    displacement: smc.displacement
-      ? {
-          age: series.length - 1 - smc.displacement.index,
-          time: smc.displacement.time,
-          range: smc.displacement.range,
-          body: smc.displacement.body,
-          direction: smc.displacement.direction,
-        }
-      : null,
-    lastBearishBosAge: bosAgeBars(series, smc.lastBearishBos),
-    location: smc.location,
-    entryModel: {
-      tradeSetup: model.tradeSetup,
-      entryMode: model.entryMode,
-      modelComplete: model.gates.modelComplete,
-      modelLabel: model.gates.modelLabel,
-      forbidRetracementShort: model.forbidRetracementShort,
-      reason: model.reason,
-    },
+    nowMs: w.nowMs,
+    fourHWindow: pack.closeWindow,
+    fourHClose: pack.candle.close,
     official: {
       direction: pack.official.direction,
       entry: pack.official.entry,
@@ -100,25 +73,30 @@ for (const w of WINDOWS) {
       confirmation: pack.official.confirmation,
       conviction: pack.official.conviction,
       netRR: pack.official.netRR,
-      gates: pack.official.gates,
-      waitReasons: pack.official.gates?.waitReasons ?? null,
+      entrySource: pack.official.gates?.entrySourceReason,
+      ta1hOk: pack.official.gates?.ta1hOk,
+      waitReasons: pack.official.gates?.waitReasons ?? [],
+    },
+    distance: {
+      refClose1h: refPx,
+      old1hStyleEntry: oldEntry,
+      oldDistFromClose: Math.abs(oldEntry - refPx),
+      new4hEntry: pack.official.entry,
+      newDistFrom1hClose: Math.abs(pack.official.entry - refPx),
+      newDistFrom4hClose: Math.abs(pack.official.entry - pack.candle.close),
+      old1hDirection: smc1.direction,
     },
   })
 }
-
-const readyOfficial = out.filter((r) => r.official?.tradeSetup === 'READY').length
-const readyModel = out.filter((r) => r.entryModel?.tradeSetup === 'READY').length
 
 console.log(
   JSON.stringify(
     {
       timezone: 'Asia/Rangoon',
+      stack: '4H SMC Entry/SL/TP + 1H TA confirm (+ 15M unchanged at notify)',
       windows: out,
       summary: {
-        dumpWindows: out.length,
-        entryModelReady: readyModel,
-        officialTradeSetupReady: readyOfficial,
-        note: 'Official Trade Setup READY still requires model + net R:R ≥ 1:2 + structure/chase gates. Confirmation CONFIRMED ≠ Execution READY.',
+        note: 'CONFIRMED ≠ READY. READY needs 4H structure + 1H TA PASS + net R:R ≥ 1:2 + not mid-range chase.',
       },
     },
     null,

@@ -1,6 +1,7 @@
 /**
  * Server-side Entry READY evaluation (no browser required).
  * Mirrors client gates: Trade Setup READY + Execution READY + 15M confirm.ok.
+ * Stack: 4H SMC Entry/SL/TP + 1H TA confirm + 15M execution confirm.
  * CONFIRMED alone never notifies. Live-only — no order placement.
  */
 
@@ -13,6 +14,7 @@ import {
 import {
   fetchSol15mCandles,
   fetchSol1hCandles,
+  fetchSol4hCandles,
   fetchSolFundingHistory,
   fetchSolLiveContext,
 } from './hyperliquid'
@@ -66,7 +68,7 @@ export function resetEntryReadyJobStateForTests() {
 }
 
 /**
- * Fetch live Hyperliquid data, recompute official 1H pack + 15M confirm,
+ * Fetch live Hyperliquid data, recompute official 4H SMC pack + 1H TA + 15M,
  * and optionally send Telegram via `send` when gates pass.
  */
 export async function runEntryReadyJob(args?: {
@@ -79,7 +81,8 @@ export async function runEntryReadyJob(args?: {
   let pack: OfficialReport
   let confirm: Confirm15mResult
   try {
-    const [rows, rows15, funding, live] = await Promise.all([
+    const [rows4h, rows1h, rows15, funding, live] = await Promise.all([
+      fetchSol4hCandles(),
       fetchSol1hCandles(920),
       fetchSol15mCandles(72),
       fetchSolFundingHistory(36),
@@ -87,7 +90,8 @@ export async function runEntryReadyJob(args?: {
     ])
 
     pack = computeOfficialPack({
-      candles: rows,
+      candles4h: rows4h,
+      candles1h: rows1h,
       nowMs,
       fundingHistory: funding,
       openInterest: live.openInterest,

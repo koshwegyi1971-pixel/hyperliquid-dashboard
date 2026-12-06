@@ -1,7 +1,7 @@
 /**
- * 1H Smart Money Concepts helpers for SOL desk.
- * Implements structure rules reflected in the official sample report;
- * swing/BOS/FVG detection is algorithmic approximation of the bot’s narrative SMC.
+ * Smart Money Concepts helpers for SOL desk (4H official Entry/SL/TP;
+ * also reused on 15M confirm and unit tests). Swing/BOS/FVG detection is an
+ * algorithmic approximation of narrative SMC.
  */
 
 import type { Bar } from './indicators'
@@ -256,8 +256,9 @@ function momentumBodyGate(
 /**
  * Walk closed bars to infer last in-force bias from close-confirmed BOS/CHoCH.
  * Wick-through alone is never close confirmation.
+ * @param tfLabel Label for structure prose (e.g. "4H", "1H", "15M").
  */
-export function analyzeSmc(bars: Bar[]): SmcSnapshot {
+export function analyzeSmc(bars: Bar[], tfLabel = '1H'): SmcSnapshot {
   const swings = findSwings(bars)
   const fvgs = findFvgs(bars)
   const i = bars.length - 1
@@ -458,7 +459,7 @@ export function analyzeSmc(bars: Bar[]): SmcSnapshot {
     ceiling != null && bar.h > ceiling && bar.c < ceiling
 
   const parts: string[] = []
-  parts.push(`1H structure bias ${bias}.`)
+  parts.push(`${tfLabel} structure bias ${bias}.`)
   if (recentBearishBos.length && bias === 'Short') {
     const cited = recentBearishBos.slice(-3)
     parts.push(
@@ -479,12 +480,12 @@ export function analyzeSmc(bars: Bar[]): SmcSnapshot {
     parts.push(
       chochAgainstBias
         ? `Bullish CHoCH: close through swing high ${fmtPx(lastSwingHigh?.price ?? invalidationExtreme)}.`
-        : `No bullish 1H CHoCH — post-sweep invalidation ${fmtPx(invalidationExtreme)} not closed through (high ${fmtPx(bar.h)} / close ${fmtPx(close)}).`,
+        : `No bullish ${tfLabel} CHoCH — post-sweep invalidation ${fmtPx(invalidationExtreme)} not closed through (high ${fmtPx(bar.h)} / close ${fmtPx(close)}).`,
     )
   }
   if (wickThroughCeiling && ceiling != null) {
     parts.push(
-      `Wick through ${fmtPx(ceiling)} is not 1H close confirmation of a break.`,
+      `Wick through ${fmtPx(ceiling)} is not ${tfLabel} close confirmation of a break.`,
     )
   }
   if (consolidation) {
@@ -545,6 +546,7 @@ export function classifyEntryModel(
   bars: Bar[],
   smc: SmcSnapshot,
   volVsSma20: number,
+  tfLabel = '1H',
 ): EntryModelResult {
   const i = bars.length - 1
   const bar = bars[i]
@@ -586,7 +588,7 @@ export function classifyEntryModel(
       entryMode: 'momentum',
       forbidRetracementShort,
       reason:
-        'Momentum Entry — closed 1H bearish displacement aligned with short bias and volume expansion',
+        `Momentum Entry — closed ${tfLabel} bearish displacement aligned with short bias and volume expansion`,
       gates: {
         structureOk,
         modelComplete: true,
@@ -601,7 +603,7 @@ export function classifyEntryModel(
       entryMode: 'momentum',
       forbidRetracementShort,
       reason:
-        'Momentum Entry — closed 1H bullish displacement aligned with long bias and volume expansion',
+        `Momentum Entry — closed ${tfLabel} bullish displacement aligned with long bias and volume expansion`,
       gates: {
         structureOk,
         modelComplete: true,
@@ -666,7 +668,7 @@ export function classifyEntryModel(
           tradeSetup: 'WAIT',
           entryMode: 'retracement',
           forbidRetracementShort: true,
-          reason: `Retracement Short in 1H discount is forbidden — unused bearish FVG ${fmtPx(z.bottom)}–${fmtPx(z.top)} is not official Entry`,
+          reason: `Retracement Short in ${tfLabel} discount is forbidden — unused bearish FVG ${fmtPx(z.bottom)}–${fmtPx(z.top)} is not official Entry`,
           gates: {
             ...baseGates,
             modelLabel: 'Retracement forbidden (discount)',
@@ -702,7 +704,7 @@ export function classifyEntryModel(
         ? fmtPx(smc.lastBearishBos.level)
         : null
   reasons.push(
-    `1H bias remains ${smc.direction.toLowerCase()}${bosCite ? ` after still-in-force bearish BOS through ${bosCite}` : ''}${
+    `${tfLabel} bias remains ${smc.direction.toLowerCase()}${bosCite ? ` after still-in-force bearish BOS through ${bosCite}` : ''}${
       smc.displacement && smc.displacement.direction === smc.direction
         ? `, and after the ${mmtLabel(smc.displacement.time)} ${smc.displacement.direction.toLowerCase()} displacement`
         : ''
@@ -718,7 +720,7 @@ export function classifyEntryModel(
       )
     }
     reasons.push(
-      `official close ${fmtPx(bar.c)} is 1H discount of ${ranges.join(' and of ')}, so this is not Retracement Entry`,
+      `official close ${fmtPx(bar.c)} is ${tfLabel} discount of ${ranges.join(' and of ')}, so this is not Retracement Entry`,
     )
   }
   if (smc.unusedBearishFvg && smc.direction === 'Short') {
