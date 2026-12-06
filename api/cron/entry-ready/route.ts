@@ -1,5 +1,5 @@
 /**
- * Background Entry READY cron — evaluates closed 1H + 15M gates server-side
+ * Background Entry READY cron — evaluates 4H SMC + 1H TA + 15M gates server-side
  * and sends Telegram without a browser tab open.
  *
  * Trigger: vercel.json crons (every 2 minutes) OR any scheduler that POSTs/GETs

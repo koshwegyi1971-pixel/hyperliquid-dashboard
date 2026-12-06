@@ -1,7 +1,8 @@
 /**
  * 15M confirmation for Entry READY notify.
- * Official Entry/SL/TP stay on the 1H closed-candle engine — this module only
+ * Official Entry/SL/TP come from the 4H SMC engine — this module only
  * confirms structure + RSI/EMA/volume before notify. No ADX/MACD triggers.
+ * Gates are unchanged: structure + RSI(14) vs 50 + EMA9/21 + vol > SMA20.
  */
 
 import type { Direction } from '../data/types'
@@ -13,7 +14,7 @@ const TF_MS = 15 * 60 * 1000
 export interface Confirm15mInput {
   candles: Bar[]
   direction: Direction
-  /** Official 1H Entry — used for Entry-zone retest check. */
+  /** Official 4H SMC Entry — used for Entry-zone retest check. */
   entry: number
   nowMs?: number
 }

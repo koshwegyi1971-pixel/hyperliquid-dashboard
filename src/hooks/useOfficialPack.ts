@@ -5,10 +5,11 @@ import {
   confirm15m,
   type Confirm15mResult,
 } from '../lib/confirm15m'
-import { computeOfficialPack } from '../lib/deskEngine'
+import { computeOfficialPack, TF_1H_MS, TF_4H_MS } from '../lib/deskEngine'
 import {
   fetchSol15mCandles,
   fetchSol1hCandles,
+  fetchSol4hCandles,
   fetchSolFundingHistory,
   fetchSolLiveContext,
   type LiveCandle,
@@ -25,23 +26,21 @@ import {
 const MARKET_POLL_MS = 12_000
 /** Mid-bar identity check — avoid full candle churn every few seconds. */
 const MID_BAR_CANDLE_POLL_MS = 5 * 60_000
-/** Near the hour boundary, poll candles more often until the new closed bar lands. */
+/** Near TF boundaries, poll candles more often until the new closed bar lands. */
 const NEAR_CLOSE_POLL_MS = 20_000
-/** Window around each UTC hour when we expect a new 1H close. */
 const NEAR_CLOSE_PAD_MS = 3 * 60_000
-/** Poll 15M confirm gates for the checklist (and notify when 1H is READY+READY). */
+/** Poll 15M confirm gates for the checklist (and notify when pack is READY+READY). */
 const CONFIRM_15M_POLL_MS = 45_000
 
-const PACK_STORAGE_KEY = 'sol1h-desk:last-pack-v1'
+const PACK_STORAGE_KEY = 'sol1h-desk:last-pack-v2-4h'
 
-function msToNextHourBoundary(now = Date.now()): number {
-  const hourMs = 3600_000
-  return hourMs - (now % hourMs)
+function msToNextBoundary(stepMs: number, now = Date.now()): number {
+  return stepMs - (now % stepMs)
 }
 
-function isNearHourClose(now = Date.now()): boolean {
-  const intoHour = now % 3600_000
-  return intoHour < NEAR_CLOSE_PAD_MS || intoHour > 3600_000 - NEAR_CLOSE_PAD_MS
+function isNearBoundary(stepMs: number, now = Date.now()): boolean {
+  const into = now % stepMs
+  return into < NEAR_CLOSE_PAD_MS || into > stepMs - NEAR_CLOSE_PAD_MS
 }
 
 function loadStoredPack(): OfficialReport | null {
@@ -65,22 +64,17 @@ function storePack(pack: OfficialReport) {
 }
 
 /**
- * Recompute official pack only when the latest closed 1H bar identity changes.
- * Live mid / funding / OI refresh independently and never rewrite official fields mid-bar.
+ * Recompute official pack when the latest closed 4H bar or 1H bar identity changes
+ * (4H owns Entry/SL/TP; 1H TA can flip READY between 4H closes).
  *
- * 15M confirm checklist (structure / RSI / EMA / volume — no ADX/MACD) is always
- * computed for the UI. Entry READY notify still fires only when Trade Setup +
- * Execution are READY (CONFIRMED alone is not enough) and confirm.ok. Telegram
- * via /api/notify when secrets bound; always append in-app alert log.
- *
- * Credit path: deterministic client TA/SMC (no LLM). Full candle fetch is hour-aligned —
- * aggressive only near close; mid-bar uses a slow identity check. Server cron at
- * /api/cron/entry-ready evaluates the same gates without a browser tab open.
+ * 15M confirm checklist always shown. Notify only when Trade Setup + Execution
+ * READY and confirm.ok. Server cron at /api/cron/entry-ready uses the same stack.
  */
 export function useOfficialPack() {
   const stored = typeof window !== 'undefined' ? loadStoredPack() : null
   const [market, setMarket] = useState<LiveMarket | null>(null)
   const [candles, setCandles] = useState<LiveCandle[]>([])
+  const [candles4h, setCandles4h] = useState<LiveCandle[]>([])
   const [candles15m, setCandles15m] = useState<LiveCandle[]>([])
   const [pack, setPack] = useState<OfficialReport>(stored ?? sampleReport)
   const [packError, setPackError] = useState<string | null>(null)
@@ -92,9 +86,10 @@ export function useOfficialPack() {
   )
   const [lastNotify, setLastNotify] = useState<ReadyAlert | null>(null)
   const [telegramConfigured, setTelegramConfigured] = useState(false)
-  const lastClosedOpenMs = useRef<number | null>(
+  const lastClosed4hOpenMs = useRef<number | null>(
     stored?.closeWindow.openTimeMs ?? null,
   )
+  const lastClosed1hOpenMs = useRef<number | null>(null)
   const priorSl = useRef<{
     direction: 'Short' | 'Long'
     stopLoss: number
@@ -123,8 +118,6 @@ export function useOfficialPack() {
     }
 
     const runConfirmAndMaybeNotify = async (official: OfficialReport) => {
-      // Always refresh 15M checklist; notify only when 1H Trade Setup + Execution
-      // are READY and confirm.ok (CONFIRMED alone never notifies).
       const ready =
         official.official.tradeSetup === 'READY' &&
         official.official.execution === 'READY'
@@ -184,39 +177,51 @@ export function useOfficialPack() {
       }
     }
 
+    const closedOpenMs = (
+      rows: LiveCandle[],
+      tfMs: number,
+      now: number,
+    ): number | undefined => {
+      const last = rows[rows.length - 1]
+      if (!last) return undefined
+      const openIncomplete = now < last.t + tfMs
+      return openIncomplete ? rows[rows.length - 2]?.t : last.t
+    }
+
     const recompute = async (force = false) => {
       try {
         setComputing(true)
-        const [rows, funding, live] = await Promise.all([
+        const [rows4h, rows1h, funding, live] = await Promise.all([
+          fetchSol4hCandles(),
           fetchSol1hCandles(920),
           fetchSolFundingHistory(36),
           fetchSolLiveContext(),
         ])
         if (cancelled) return
 
-        setCandles(rows)
+        setCandles4h(rows4h)
+        setCandles(rows1h)
         setMarket(live)
         setCandleError(null)
 
         const now = Date.now()
-        const last = rows[rows.length - 1]
-        const openIncomplete = last && now < last.t + 3600_000
-        const closedOpenMs = openIncomplete
-          ? rows[rows.length - 2]?.t
-          : last?.t
+        const closed4h = closedOpenMs(rows4h, TF_4H_MS, now)
+        const closed1h = closedOpenMs(rows1h, TF_1H_MS, now)
 
         if (
           !force &&
-          closedOpenMs != null &&
-          lastClosedOpenMs.current === closedOpenMs
+          closed4h != null &&
+          closed1h != null &&
+          lastClosed4hOpenMs.current === closed4h &&
+          lastClosed1hOpenMs.current === closed1h
         ) {
-          // Same closed bar — keep official pack; still refresh 15M confirm checklist
           await runConfirmAndMaybeNotify(packRef.current)
           return
         }
 
         const nextPack = computeOfficialPack({
-          candles: rows,
+          candles4h: rows4h,
+          candles1h: rows1h,
           nowMs: now,
           fundingHistory: funding,
           openInterest: live.openInterest,
@@ -224,7 +229,8 @@ export function useOfficialPack() {
           priorStopLoss: priorSl.current?.stopLoss ?? null,
           priorDirection: priorSl.current?.direction ?? null,
         })
-        lastClosedOpenMs.current = nextPack.closeWindow.openTimeMs
+        lastClosed4hOpenMs.current = nextPack.closeWindow.openTimeMs
+        lastClosed1hOpenMs.current = closed1h ?? null
         priorSl.current = {
           direction: nextPack.official.direction,
           stopLoss: nextPack.official.stopLoss,
@@ -238,7 +244,6 @@ export function useOfficialPack() {
           const msg = err instanceof Error ? err.message : 'Pack compute failed'
           setPackError(msg)
           setCandleError(msg)
-          // Keep prior pack (seed or last good compute)
         }
       } finally {
         if (!cancelled) setComputing(false)
@@ -249,9 +254,15 @@ export function useOfficialPack() {
       if (candleTimer.current != null) {
         window.clearTimeout(candleTimer.current)
       }
-      const delay = isNearHourClose()
+      const near =
+        isNearBoundary(TF_4H_MS) || isNearBoundary(TF_1H_MS)
+      const delay = near
         ? NEAR_CLOSE_POLL_MS
-        : Math.min(MID_BAR_CANDLE_POLL_MS, msToNextHourBoundary() + 5_000)
+        : Math.min(
+            MID_BAR_CANDLE_POLL_MS,
+            msToNextBoundary(TF_1H_MS) + 5_000,
+            msToNextBoundary(TF_4H_MS) + 5_000,
+          )
       candleTimer.current = window.setTimeout(() => {
         void recompute(false).finally(() => {
           if (!cancelled) scheduleCandleLoop()
@@ -298,6 +309,7 @@ export function useOfficialPack() {
     pack,
     market,
     candles,
+    candles4h,
     candles15m,
     packError,
     candleError,

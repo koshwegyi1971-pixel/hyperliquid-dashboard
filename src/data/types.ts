@@ -70,6 +70,21 @@ export interface OfficialReport {
       modelLabel: string
       notChasing: boolean
       netRrOk: boolean
+      /** 1H TA confirms 4H SMC direction (not a second Entry). */
+      ta1hOk?: boolean
+      ta1h?: {
+        rsiOk: boolean
+        emaOk: boolean
+        volumeOk: boolean
+        stackOk: boolean
+        summary: string
+        rsi14: number | null
+        emaReason: string
+        volVsSma20: number | null
+      }
+      entrySource?: '4H SMC' | '1H SMC'
+      entrySourceReason?: string
+      levelPickReason?: string
       execution: LockedStatus
       waitReasons: string[]
     }
